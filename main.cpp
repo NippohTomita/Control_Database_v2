@@ -54,7 +54,7 @@ constexpr std::size_t kCmdDataSize = 256;      // データ部の最大長
 
 // [0x20] 計測データ 制御部⇒表示部
 struct Cmd20 {
-    uint8_t sensa;
+    uint8_t sensa;                  // センサ状態
     uint8_t kusakuspeed[3];         // 掘削速度 1/1000 (m/分)
     uint8_t kusakushindo[3];        // 掘削深度(符号付き) 1/1000(m)
     uint8_t kaitenspeed[2];         // 回転速度 1/100
@@ -123,7 +123,7 @@ struct Cmd20 {
 
 // [0x28] 計測データ メンテナンス時 制御部⇒表示部
 struct Cmd28 {
-    uint8_t sensa;
+    uint8_t sensa;                  // センサ状態
     uint8_t kusakuspeed[3];         // 掘削速度 1/1000 (m/分)
     uint8_t kusakushindo[3];        // 掘削深度(符号付き) 1/1000(m)
     uint8_t kaitenspeed[2];         // 回転速度 1/100
@@ -202,6 +202,7 @@ struct Cmd28 {
     uint8_t Boom1LenB[3];           // ブーム長さ１B 1/1000(m) 揺動角有
 };
 
+// [0x50] の1点分。のび長さと対応する AD 値
 struct Cmd50Dat {
     uint8_t length[3];  // のび長さ
     uint8_t ad[2];      // AD値 符号付き
@@ -210,9 +211,10 @@ struct Cmd50Dat {
 // [0x50] Sin-Q用ブーム長を設定 表示部⇒制御部
 struct Cmd50 {
     uint8_t fContinue;  // 0:初め 1:継続
-    Cmd50Dat dat[20];
+    Cmd50Dat dat[20];   // ブーム長テーブル 最大20点
 };
 
+// [0x51] の1点分。角度と対応する AD 値
 struct Cmd51Dat {
     uint8_t angle[3];  // 角度 1/1000(度)
     uint8_t ad[2];     // AD値 符号付き
@@ -221,22 +223,22 @@ struct Cmd51Dat {
 // [0x51] Sin-Q用ブーム角を設定 表示部⇒制御部
 struct Cmd51 {
     uint8_t fContinue;  // 0:初め 1:継続
-    Cmd51Dat dat[20];
+    Cmd51Dat dat[20];   // ブーム角テーブル 最大20点
 };
 
 // [0x81] 深度情報 制御データベース⇒制御部
 struct Cmd81 {
-    uint8_t depth[3];
+    uint8_t depth[3];  // 深度
 };
 
 // [0x82] 積算回転 制御データベース⇒制御部
 struct Cmd82 {
-    uint8_t rote[3];
+    uint8_t rote[3];  // 積算回転
 };
 
 // [0x83] 積算流量 制御データベース⇒制御部
 struct Cmd83 {
-    uint8_t flow[2];
+    uint8_t flow[2];  // 積算流量
 };
 
 // [0x90] 一時停止 制御データベース⇒制御部
@@ -387,7 +389,7 @@ struct CmdRevSettingDef {
 
 // [0xAA] 制御部モード 表示部⇒制御部
 struct CmdAA {
-    uint8_t control_mode;
+    uint8_t control_mode;  // 制御部モード
 };
 
 // [0xAB] 建柱車用設定 制御データベース⇒制御部
@@ -439,7 +441,7 @@ struct CmdAB {
 
 // [0xAE] データ送信間隔 表示部⇒制御部
 struct CmdAE {
-    uint8_t interval[2];
+    uint8_t interval[2];  // データ送信間隔
 };
 
 // [0xC1] バージョン要求の応答
@@ -453,126 +455,151 @@ struct SendData {
     uint8_t version;       // 0x12
     uint8_t identifier;    // コマンド
     uint8_t len;           // スタッフィング後のデータ長
-    uint8_t data[kCmdDataSize];
+    uint8_t data[kCmdDataSize];  // データ部
 };
 
 #pragma pack(pop)
 
+// 受信した1パケット。payload はスタッフィング解除後のデータ
 struct Packet {
-    uint8_t identifier = 0;
-    std::vector<uint8_t> payload;
+    uint8_t identifier = 0;       // コマンド識別子
+    std::vector<uint8_t> payload; // データ部
 };
 
+// [0xA0] 送信用の設定値。fillCmdA0 で CmdA0 に変換する
 struct ParamA0 {
-    int work_syu = 0;
-    int pressure_kind = 1;
-    int kara_flow = 0;
-    int kara_rote = 0;
-    int torque_sencer = 0;
-    int pressure_sencer = 0;
+    int work_syu = 0;         // 作業種
+    int pressure_kind = 1;    // 圧入力種別
+    int kara_flow = 0;        // 空堀区間流量の積算有無
+    int kara_rote = 0;        // 空堀区間回転の積算有無
+    int torque_sencer = 0;    // トルクセンサー種類
+    int pressure_sencer = 0;  // 圧入力センサー種類
 };
 
+// [0xA1] 送信用の係数。fillCmdA1 で CmdA1 に変換する
 struct ParamA1 {
-    double rotation_coefficient = 1.0;
-    double torque_coefficient = 1.0;
-    double torque_mask = 0.0;
-    int torque_effective_speed = 1;
-    double torque_ad_coefficient = 1.0;
-    int torque_ad_offset = 0;
-    double torque_1_speed = 1.0;
-    double torque_2_speed = 1.0;
-    double torque_3_speed = 1.0;
-    double torque_4_speed = 1.0;
-    double torque_5_speed = 1.0;
-    double torque_6_speed = 1.0;
-    double torque_7_speed = 1.0;
-    double torque_8_speed = 1.0;
-    double press_coefficient = 1.0;
-    double press_mask = 0.0;
-    double presse_ad_coefficient = 1.0;
-    int press_ad_offset = 0;
-    double flow_coefficient = 1.0;
-    double flow_mask = 0.0;
-    double max_torque = 100.0;
+    double rotation_coefficient = 1.0;    // 回転係数
+    double torque_coefficient = 1.0;      // トルク係数
+    double torque_mask = 0.0;             // トルクマスク
+    int torque_effective_speed = 1;       // トルク段数
+    double torque_ad_coefficient = 1.0;   // トルクA/D値係数
+    int torque_ad_offset = 0;             // トルクA/Dオフセット
+    double torque_1_speed = 1.0;          // 1段の速係数
+    double torque_2_speed = 1.0;          // 2段の速係数
+    double torque_3_speed = 1.0;          // 3段の速係数
+    double torque_4_speed = 1.0;          // 4段の速係数
+    double torque_5_speed = 1.0;          // 5段の速係数
+    double torque_6_speed = 1.0;          // 6段の速係数
+    double torque_7_speed = 1.0;          // 7段の速係数
+    double torque_8_speed = 1.0;          // 8段の速係数
+    double press_coefficient = 1.0;       // 圧入力係数
+    double press_mask = 0.0;              // 圧入力マスク
+    double presse_ad_coefficient = 1.0;   // 圧入力A/D値係数
+    int press_ad_offset = 0;              // 圧入力A/Dオフセット
+    double flow_coefficient = 1.0;        // 流速係数
+    double flow_mask = 0.0;               // 流速マスク
+    double max_torque = 100.0;            // トルク上限値
 };
 
+// [0xAB] 送信用の建柱車設定。fillCmdAB で CmdAB に変換する
 struct ParamAB {
-    double basic_boom_len = 0.0;
-    double auxiliary_jib_len = 0.0;
-    double max_depth_speed = 1.0;
-    double max_rpm_speed = 1.0;
-    double cirin_x = 0.0;
-    double cirin_y = 0.0;
-    double cirin_00 = 0.0;
-    double cirin_20 = 0.0;
-    double cirin_40 = 0.0;
-    double cirin_60 = 0.0;
-    double cirin_80 = 0.0;
-    double boom_weight = 0.0;
-    double oga_weight = 0.0;
-    double cirin_Inner = 0.0;
-    double cirin_outer = 0.0;
-    double boom_len_matching = 0.0;
-    double boom_len_ad_matching = 0.0;
-    double boom_angle_matching = 0.0;
-    double boom_angle_ad_matching = 0.0;
+    double basic_boom_len = 0.0;         // 基本ブーム長 (m)
+    double auxiliary_jib_len = 0.0;      // 補助ジブ長 (m)
+    double max_depth_speed = 1.0;        // 最大掘削速度 (m/分)
+    double max_rpm_speed = 1.0;          // 最大回転速度 (rpm)
+    double cirin_x = 0.0;                // シリンダーX支点 (m)
+    double cirin_y = 0.0;                // シリンダーY支点 (m)
+    double cirin_00 = 0.0;               // シリンダー角 0度
+    double cirin_20 = 0.0;               // シリンダー角 20度
+    double cirin_40 = 0.0;               // シリンダー角 40度
+    double cirin_60 = 0.0;               // シリンダー角 60度
+    double cirin_80 = 0.0;               // シリンダー角 80度
+    double boom_weight = 0.0;            // ブーム自重 (kg)
+    double oga_weight = 0.0;             // オーガ自重 (kg)
+    double cirin_Inner = 0.0;            // シリンダー内径 (mm)
+    double cirin_outer = 0.0;            // シリンダー軸径 (mm)
+    double boom_len_matching = 0.0;      // ブーム長合わせ（長）(m)
+    double boom_len_ad_matching = 0.0;   // ブーム長合わせ（A/D）
+    double boom_angle_matching = 0.0;    // ブーム角合わせ（角）(度)
+    double boom_angle_ad_matching = 0.0; // ブーム角合わせ（A/D）
 };
 
+// [0x50]/[0x51] 用のブーム長・ブーム角テーブル
 struct ParamBoomTable {
-    std::vector<double> boom_len;
-    std::vector<double> boom_len_ad;
-    std::vector<double> boom_angle;
-    std::vector<double> boom_angle_ad;
+    std::vector<double> boom_len;       // ブーム長 (m)
+    std::vector<double> boom_len_ad;    // ブーム長 AD
+    std::vector<double> boom_angle;     // ブーム角 (度)
+    std::vector<double> boom_angle_ad;  // ブーム角 AD
 };
 
+// 値を上位バイトから格納する。負数は2の補数になる
 void storeUint(uint8_t* buf, std::size_t size, int64_t value);
 
+// 固定長配列へ格納する。サイズは配列長から決まる
 template <std::size_t N>
 void storeUint(uint8_t (&buf)[N], int64_t value) {
     storeUint(buf, N, value);
 }
 
+// 受信バイト列を上位バイトから数値にする。unsigned_value=false のとき先頭バイトを符号付きにする
 int64_t getDataFromSerial(const uint8_t* data, std::size_t length, bool unsigned_value = true);
 
+// ヘッダ、版数、識別子、データ長を格納する
 void setHeaderCode(SendData& send_data, uint8_t identifier, uint8_t length);
+// 0xFF の直後に 0x00 を足し、チェックサムを書いて送信バイト数を返す
 int calcCheckCode(SendData& send_data);
+// SendData の先頭から packet_len バイトを取り出す
 std::vector<uint8_t> packetBytes(const SendData& send_data, int packet_len);
 
+// 受信バッファから1パケット取り出す。足りなければ false。揃った分は buf から消す
 bool takePacket(std::vector<uint8_t>& buf, Packet& packet);
+// バイト列を 16 進文字列にする
 std::string toHex(const uint8_t* data, std::size_t length);
+// [0x20] の深度・回転・トルクなどを単位付きで表示する
 std::string formatCmd20(const Cmd20& cmd);
+// [0x28] のメンテナンス計測値を表示する
 std::string formatCmd28(const Cmd28& cmd);
 
+// [0xA0] パラメータ変更(1)の初期値を入れる
 void fillCmdA0(CmdA0& cmd, const ParamA0& data);
+// [0xA1] パラメータ変更(2)の初期値を入れる。係数は 1/100 や 1/1000 に換算する
 void fillCmdA1(CmdA1& cmd, const ParamA1& data);
+// [0xAB] 建柱車用設定の初期値を入れる。長さは 1/1000、角度は 1/100
 void fillCmdAB(CmdAB& cmd, const ParamAB& data);
+// [0x50] Sin-Q用ブーム長テーブル。未設定のADは -9999
 void fillCmd50(Cmd50& cmd, const ParamBoomTable& data);
+// [0x51] Sin-Q用ブーム角テーブル。未設定のADは -9999
 void fillCmd51(Cmd51& cmd, const ParamBoomTable& data);
+// [0xA7] 定回転数設定。目標回転は m毎回転 × 改良長 / 100
 void fillCmdA7(CmdRevSettingDef& cmd, int depth_target_mm, int space_dig_mm, int mrev,
                int kairyo_len_mm, int wing_cut_up, int wing_cut_down);
 
 
 namespace {
 
-constexpr const char* kDefaultDevice = "/dev/ttyUSB0";
-constexpr int kDefaultBaud = 9600;  // CBR_9600
-constexpr int kPollTimeoutMs = 100;
+constexpr const char* kDefaultDevice = "/dev/ttyUSB0";  // 既定のシリアルデバイス
+constexpr int kDefaultBaud = 9600;                     // CBR_9600
+constexpr int kPollTimeoutMs = 100;                    // poll の待ち時間 (ms)
 
-std::mutex g_console_mutex;
-std::atomic<bool> g_running{true};
+std::mutex g_console_mutex;          // 受信スレッドとメインスレッドの表示を排他する
+std::atomic<bool> g_running{true};   // false になると受信ループと入力ループを止める
 
+// 標準出力へ1行出す。受信スレッドからも呼ぶので排他する
 void printLine(const std::string& text) {
     std::lock_guard<std::mutex> lock(g_console_mutex);
     std::cout << text << std::endl;
 }
 
+// 標準エラーへ1行出す。受信スレッドからも呼ぶので排他する
 void printError(const std::string& text) {
     std::lock_guard<std::mutex> lock(g_console_mutex);
     std::cerr << text << std::endl;
 }
 
+// Ctrl+C / SIGTERM でループを止める
 void onSignal(int) { g_running.store(false); }
 
+// 数値のボーレートを termios の定数へ変換する。未対応なら 0
 speed_t toBaudFlag(int baud) {
     switch (baud) {
         case 9600:
@@ -592,17 +619,20 @@ speed_t toBaudFlag(int baud) {
     }
 }
 
+// value が prefix で始まるか
 bool startsWith(const std::string& value, const char* prefix) {
     return value.rfind(prefix, 0) == 0;
 }
 
+// パスが存在するか
 bool deviceExists(const std::string& path) {
     return access(path.c_str(), F_OK) == 0;
 }
 
+// /dev 以下のシリアルデバイス名を集める
 std::vector<std::string> listSerialDevices() {
     std::vector<std::string> devices;
-    const char* aliases[] = {"/dev/serial0", "/dev/serial1"};
+    const char* aliases[] = {"/dev/serial0", "/dev/serial1"};  // ラズパイの UART 別名
     for (const char* alias : aliases) {
         if (deviceExists(alias)) {
             devices.emplace_back(alias);
@@ -615,6 +645,7 @@ std::vector<std::string> listSerialDevices() {
     }
     while (dirent* entry = readdir(dir)) {
         const std::string name = entry->d_name;
+        // USB-シリアル、CDC、ラズパイ UART、標準シリアル
         if (startsWith(name, "ttyUSB") || startsWith(name, "ttyACM") ||
             startsWith(name, "ttyAMA") || startsWith(name, "ttyS")) {
             devices.emplace_back("/dev/" + name);
@@ -641,7 +672,7 @@ public:
             return false;
         }
 
-        fd_ = ::open(device.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+        fd_ = ::open(device.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);  // 読み書き両用、制御端末にしない
         if (fd_ < 0) {
             printError("ポートを開けません: " + device + " (" + std::strerror(errno) + ")");
             if (errno == EACCES) {
@@ -664,18 +695,18 @@ public:
         //   fParity = 0, Parity = NOPARITY
         //   StopBits = ONESTOPBIT
         //   fOutxCtsFlow = FALSE
-        cfmakeraw(&tty);
-        cfsetispeed(&tty, speed);
-        cfsetospeed(&tty, speed);
-        tty.c_cflag |= (CLOCAL | CREAD);
+        cfmakeraw(&tty);           // 生のバイト列として扱う
+        cfsetispeed(&tty, speed);  // 受信ボーレート
+        cfsetospeed(&tty, speed);  // 送信ボーレート
+        tty.c_cflag |= (CLOCAL | CREAD);  // モデム制御を無視し、受信を有効にする
         tty.c_cflag &= ~CSIZE;
         tty.c_cflag |= CS8;       // ByteSize = 8
         tty.c_cflag &= ~PARENB;   // fParity = 0, Parity = NOPARITY
         tty.c_cflag &= ~CSTOPB;   // StopBits = ONESTOPBIT
         tty.c_cflag &= ~CRTSCTS;  // fOutxCtsFlow = FALSE
-        tty.c_iflag &= ~(IXON | IXOFF | IXANY | INPCK | PARMRK);
-        tty.c_cc[VMIN] = 0;
-        tty.c_cc[VTIME] = 1;
+        tty.c_iflag &= ~(IXON | IXOFF | IXANY | INPCK | PARMRK);  // ソフトウェアフロー制御とパリティ検査を切る
+        tty.c_cc[VMIN] = 0;       // 最低受信バイト数。0 なら待たずに戻る
+        tty.c_cc[VTIME] = 1;      // 0.1 秒
 
         if (tcsetattr(fd_, TCSANOW, &tty) != 0) {
             printError("通信設定に失敗しました: " + std::string(std::strerror(errno)));
@@ -683,7 +714,7 @@ public:
             return false;
         }
 
-        tcflush(fd_, TCIOFLUSH);
+        tcflush(fd_, TCIOFLUSH);  // 開いた直後の残りデータを捨てる
 
         // USB-シリアルや一部の相手機器は DTR/RTS が立っていないと受信しない
         int modem = 0;
@@ -694,7 +725,7 @@ public:
 
         const int flags = fcntl(fd_, F_GETFL, 0);
         if (flags >= 0) {
-            fcntl(fd_, F_SETFL, flags & ~O_NONBLOCK);
+            fcntl(fd_, F_SETFL, flags & ~O_NONBLOCK);  // 以降はブロッキング読み出し。待ちは poll で行う
         }
 
         device_ = device;
@@ -702,6 +733,7 @@ public:
         return true;
     }
 
+    // 開いていれば閉じる
     void close() {
         if (fd_ >= 0) {
             ::close(fd_);
@@ -709,9 +741,9 @@ public:
         }
     }
 
-    bool isOpen() const { return fd_ >= 0; }
-    const std::string& device() const { return device_; }
-    int baud() const { return baud_; }
+    bool isOpen() const { return fd_ >= 0; }                 // ポートが開いているか
+    const std::string& device() const { return device_; }    // 開いているデバイス名
+    int baud() const { return baud_; }                       // 設定したボーレート
 
     // パケットを最後まで書き込む
     bool writeBytes(const std::vector<uint8_t>& data) {
@@ -723,7 +755,7 @@ public:
             const ssize_t written = ::write(fd_, data.data() + offset, data.size() - offset);
             if (written < 0) {
                 if (errno == EINTR) {
-                    continue;
+                    continue;  // シグナルで中断されたら再試行
                 }
                 printError("送信に失敗しました: " + std::string(std::strerror(errno)));
                 return false;
@@ -732,7 +764,7 @@ public:
                 printError("送信が0バイトで止まりました。");
                 return false;
             }
-            offset += static_cast<std::size_t>(written);
+            offset += static_cast<std::size_t>(written);  // 書けた分だけ進める
         }
         // カーネルの送信バッファが空になるまで待ち、実際に線へ出す
         if (tcdrain(fd_) != 0) {
@@ -751,17 +783,17 @@ public:
 
         pollfd pfd{};
         pfd.fd = fd_;
-        pfd.events = POLLIN;
+        pfd.events = POLLIN;  // 受信可能になるまで待つ
         const int ready = ::poll(&pfd, 1, kPollTimeoutMs);
         if (ready < 0) {
             if (errno == EINTR) {
-                return true;
+                return true;  // シグナルで中断。ループ継続
             }
             printError("受信待ちに失敗しました: " + std::string(std::strerror(errno)));
             return false;
         }
         if (ready == 0) {
-            return true;
+            return true;  // タイムアウト。データなし
         }
         if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
             printError("シリアルポートが切断されました。");
@@ -772,21 +804,21 @@ public:
         const ssize_t n = ::read(fd_, buffer, sizeof(buffer));
         if (n < 0) {
             if (errno == EINTR || errno == EAGAIN) {
-                return true;
+                return true;  // 一時的に読めないだけ
             }
             printError("受信に失敗しました: " + std::string(std::strerror(errno)));
             return false;
         }
         if (n > 0) {
-            out.assign(buffer, buffer + n);
+            out.assign(buffer, buffer + n);  // 読めたバイトを返す
         }
         return true;
     }
 
 private:
-    int fd_ = -1;
-    std::string device_;
-    int baud_ = kDefaultBaud;
+    int fd_ = -1;                    // シリアルのファイルディスクリプタ。未オープンは -1
+    std::string device_;             // 開いているデバイス名
+    int baud_ = kDefaultBaud;        // 設定したボーレート
 };
 
 // 制御部プロトコルの送受信。Python の SerialComm と同じコマンドを扱う
@@ -797,16 +829,18 @@ public:
     // ヘッダとチェックサムを付けて1コマンド送る。
     // チェックサムはデータの直後の1バイト。構造体の隙間に書かない。
     bool sendCommand(uint8_t identifier, const uint8_t* payload, uint8_t length) {
+        // データ中の 0xFF を 0xFF 00 に置き換え、ヘッダと区別する
         std::vector<uint8_t> stuffed;
         stuffed.reserve(static_cast<std::size_t>(length) * 2);
         for (uint8_t i = 0; i < length; ++i) {
             const uint8_t value = (payload != nullptr) ? payload[i] : 0;
             stuffed.push_back(value);
             if (value == 0xFF) {
-                stuffed.push_back(0x00);
+                stuffed.push_back(0x00);  // 0xFF の直後に 0x00 を足す
             }
         }
 
+        // ヘッダ、版数、識別子、長さ、データを並べる
         std::vector<uint8_t> bytes;
         bytes.reserve(stuffed.size() + 8);
         bytes.push_back(0x00);
@@ -818,6 +852,7 @@ public:
         bytes.push_back(static_cast<uint8_t>(stuffed.size() & 0xFF));
         bytes.insert(bytes.end(), stuffed.begin(), stuffed.end());
 
+        // 版数からデータ末尾までの合計の下位 1 バイト
         uint8_t checksum = 0;
         for (std::size_t i = 4; i < bytes.size(); ++i) {
             checksum = static_cast<uint8_t>(checksum + bytes[i]);
@@ -832,6 +867,7 @@ public:
         return true;
     }
 
+    // 構造体をそのままデータ部として送る
     template <typename T>
     bool sendStruct(uint8_t identifier, const T& payload) {
         return sendCommand(identifier, reinterpret_cast<const uint8_t*>(&payload),
@@ -958,14 +994,14 @@ public:
 
     // 受信バイトをためて、揃ったパケットを取り出す
     void onBytes(const std::vector<uint8_t>& chunk) {
-        if (!chunk.empty()) {
-            // パケット判定の前に生データを出す。ここが出なければ回線にバイトが来ていない
-            const std::size_t shown = std::min(chunk.size(), static_cast<std::size_t>(64));
-            printLine("[RAW] " + toHex(chunk.data(), shown));
-        }
-        buf_.insert(buf_.end(), chunk.begin(), chunk.end());
+        // パケット判定の前の生データ。必要なときだけ戻す
+        // if (!chunk.empty()) {
+        //     const std::size_t shown = std::min(chunk.size(), static_cast<std::size_t>(64));
+        //     printLine("[RAW] " + toHex(chunk.data(), shown));
+        // }
+        buf_.insert(buf_.end(), chunk.begin(), chunk.end());  // 受信バッファへ追加
         Packet packet;
-        while (takePacket(buf_, packet)) {
+        while (takePacket(buf_, packet)) {  // 揃ったパケットを順に処理する
             handlePacket(packet);
         }
     }
@@ -978,29 +1014,31 @@ private:
             << " len=" << packet.payload.size();
         printLine(oss.str());
 
-        if (packet.identifier == 0x20 && packet.payload.size() >= sizeof(Cmd20)) {
+        if (packet.identifier == 0x20 && !packet.payload.empty()) {
+            // 実機は末尾の RamPhase が無い 136 バイトで送ることがある。足りない分は 0 のまま表示する
             Cmd20 cmd{};
-            std::memcpy(&cmd, packet.payload.data(), sizeof(Cmd20));
+            const std::size_t n = std::min(packet.payload.size(), sizeof(Cmd20));
+            std::memcpy(&cmd, packet.payload.data(), n);
             printLine(formatCmd20(cmd));
             return;
         }
         if (packet.identifier == 0x28 && packet.payload.size() >= sizeof(Cmd28)) {
             Cmd28 cmd{};
-            std::memcpy(&cmd, packet.payload.data(), sizeof(Cmd28));
+            std::memcpy(&cmd, packet.payload.data(), sizeof(Cmd28));  // メンテナンスデータを構造体へ写す
             printLine(formatCmd28(cmd));
             return;
         }
         if (packet.identifier == 0xC1 && packet.payload.size() >= sizeof(CmdC1)) {
-            printLine("[0xC1] version=" + std::to_string(packet.payload[0]));
+            printLine("[0xC1] version=" + std::to_string(packet.payload[0]));  // 制御部バージョン
             return;
         }
         if (!packet.payload.empty()) {
-            printLine("      " + toHex(packet.payload.data(), packet.payload.size()));
+            printLine("      " + toHex(packet.payload.data(), packet.payload.size()));  // 未対応コマンドは 16 進表示
         }
     }
 
-    SerialPort& serial_;
-    std::vector<uint8_t> buf_;
+    SerialPort& serial_;         // 送受信に使うシリアルポート
+    std::vector<uint8_t> buf_;   // パケット組み立て用の受信バッファ
 };
 
 // 別スレッドでシリアル受信を続ける
@@ -1008,33 +1046,26 @@ void receiveLoop(SerialPort& serial, SerialComm& comm) {
     while (g_running.load()) {
         std::vector<uint8_t> chunk;
         if (!serial.readSome(chunk)) {
-            g_running.store(false);
+            g_running.store(false);  // 切断や受信エラーで全体を止める
             break;
         }
         if (!chunk.empty()) {
-            comm.onBytes(chunk);
+            comm.onBytes(chunk);  // 受信バイトをパケット組み立てへ渡す
         }
     }
 }
 
+// 起動引数と接続後コマンドの使い方を出す
 void printUsage(const char* exe) {
     std::cout << "使い方:\n"
               << "  " << exe << "                         /dev/ttyUSB0 に 9600 8N1 で接続\n"
               << "  " << exe << " --list                  シリアルデバイス一覧\n"
               << "  " << exe << " /dev/ttyUSB0 9600       デバイスとボーレートを指定して接続\n"
               << "\n"
-              << "接続後のコマンド:\n"
-              << "  c1          バージョン要求\n"
-              << "  70 / 71     計測開始 / 計測終了\n"
-              << "  80          積算値クリア\n"
-              << "  92 / 93     通常モード / メンテナンスモード\n"
-              << "  ae 100      データ送信間隔\n"
-              << "  aa 0        制御部モード\n"
-              << "  a0 / a1     パラメータ変更\n"
-              << "  help        コマンド一覧\n"
-              << "  /quit       終了\n";
+              << "終了は Ctrl+C\n";
 }
 
+// 見つかったシリアルデバイスを一覧表示する
 void printAvailableDevices() {
     const auto devices = listSerialDevices();
     if (devices.empty()) {
@@ -1047,98 +1078,6 @@ void printAvailableDevices() {
     }
 }
 
-void printHelp() {
-    printLine("c1 70 71 80 84 87 88 8e 91 92 93 a0 a1 ab ae <間隔> aa <モード> /quit");
-}
-
-// キーボード入力をコマンドとして送る。終了なら false
-bool handleCommand(SerialComm& comm, const std::string& line) {
-    std::istringstream iss(line);
-    std::string cmd;
-    iss >> cmd;
-    if (cmd.empty()) {
-        return true;
-    }
-    if (cmd == "/quit" || cmd == "/exit" || cmd == "quit") {
-        return false;
-    }
-    if (cmd == "help" || cmd == "/help") {
-        printHelp();
-        return true;
-    }
-    if (cmd == "c1" || cmd == "C1") {
-        comm.send0xC1();
-        return true;
-    }
-    if (cmd == "70") {
-        comm.send0x70();
-        return true;
-    }
-    if (cmd == "71") {
-        comm.send0x71();
-        return true;
-    }
-    if (cmd == "80") {
-        comm.send0x80();
-        return true;
-    }
-    if (cmd == "84") {
-        comm.send0x84();
-        return true;
-    }
-    if (cmd == "87") {
-        comm.send0x87();
-        return true;
-    }
-    if (cmd == "88") {
-        comm.send0x88();
-        return true;
-    }
-    if (cmd == "8e" || cmd == "8E") {
-        comm.send0x8E();
-        return true;
-    }
-    if (cmd == "91") {
-        comm.send0x91();
-        return true;
-    }
-    if (cmd == "92") {
-        comm.send0x92();
-        return true;
-    }
-    if (cmd == "93") {
-        comm.send0x93();
-        return true;
-    }
-    if (cmd == "a0" || cmd == "A0") {
-        comm.send0xA0(ParamA0{});
-        return true;
-    }
-    if (cmd == "a1" || cmd == "A1") {
-        comm.send0xA1(ParamA1{});
-        return true;
-    }
-    if (cmd == "ab" || cmd == "AB") {
-        comm.send0xAB(ParamAB{});
-        return true;
-    }
-    if (cmd == "ae" || cmd == "AE") {
-        int interval = 100;
-        iss >> interval;
-        comm.send0xAE(interval);
-        return true;
-    }
-    if (cmd == "aa" || cmd == "AA") {
-        int mode = 0;
-        iss >> mode;
-        comm.send0xAA(mode);
-        return true;
-    }
-
-    printError("不明なコマンドです。help を入力してください。");
-    return true;
-}
-
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -1149,67 +1088,44 @@ int main(int argc, char* argv[]) {
     if (argc >= 2) {
         const std::string arg1 = argv[1];
         if (arg1 == "-h" || arg1 == "--help") {
-            printUsage(argv[0]);
+            printUsage(argv[0]);  // 使い方だけ出して終了
             return 0;
         }
         if (arg1 == "--list" || arg1 == "-l") {
-            printAvailableDevices();
+            printAvailableDevices();  // デバイス一覧だけ出して終了
             return 0;
         }
     }
 
     int baud = kDefaultBaud;
     if (argc >= 3) {
-        baud = std::atoi(argv[2]);
+        baud = std::atoi(argv[2]);  // 第2引数はボーレート
         if (baud <= 0) {
             printError("ボーレートが不正です。");
             return 1;
         }
     }
 
-    const std::string device = (argc >= 2) ? argv[1] : kDefaultDevice;
+    const std::string device = (argc >= 2) ? argv[1] : kDefaultDevice;  // 第1引数はデバイス名
     SerialPort serial;
     if (!serial.open(device, baud)) {
-        printAvailableDevices();
+        printAvailableDevices();  // 開けなかったときは候補を出す
         return 1;
     }
 
     SerialComm comm(serial);
     printLine("接続しました: " + serial.device() + "  " + std::to_string(serial.baud()) + " 8N1");
-    printLine("受信バイトは [RAW] と出ます。出ないときは配線、GND、デバイス名を確認してください。");
-    printLine("終了は /quit");
+    // printLine("受信バイトは [RAW] と出ます。出ないときは配線、GND、デバイス名を確認してください。");
+    printLine("終了は Ctrl+C");
 
-    // 受信は別スレッド、送信とキー入力はメインスレッド
+    // 受信は別スレッド。キー入力は待たない
     std::thread receiver(receiveLoop, std::ref(serial), std::ref(comm));
     // 制御部へバージョン要求だけ送る。計測開始(0x70)は送らない
     comm.send0xC1();
+    comm.send0xAE(1000);
 
-    std::string line;
-    while (g_running.load()) {
-        pollfd pfd{};
-        pfd.fd = STDIN_FILENO;
-        pfd.events = POLLIN;
-        const int ready = ::poll(&pfd, 1, kPollTimeoutMs);
-        if (ready < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            break;
-        }
-        if (ready == 0) {
-            continue;
-        }
-        if (!std::getline(std::cin, line)) {
-            break;
-        }
-        if (!handleCommand(comm, line)) {
-            break;
-        }
-    }
-
-    g_running.store(false);
     if (receiver.joinable()) {
-        receiver.join();
+        receiver.join();  // Ctrl+C か切断まで受信を続ける
     }
     serial.close();
     printLine("切断しました。");
@@ -1223,9 +1139,9 @@ int main(int argc, char* argv[]) {
 
 // 値を上位バイトから格納する。負数は2の補数になる。
 void storeUint(uint8_t* buf, std::size_t size, int64_t value) {
-    const uint64_t bits = static_cast<uint64_t>(value);
+    const uint64_t bits = static_cast<uint64_t>(value);  // 負数もビット列として扱う
     for (std::size_t i = 0; i < size; ++i) {
-        const std::size_t shift = (size - 1 - i) * 8;
+        const std::size_t shift = (size - 1 - i) * 8;  // 先頭が最上位バイト
         buf[i] = static_cast<uint8_t>((bits >> shift) & 0xFF);
     }
 }
@@ -1233,14 +1149,14 @@ void storeUint(uint8_t* buf, std::size_t size, int64_t value) {
 // 受信バイト列を上位バイトから数値にする。unsigned_value=false のとき先頭バイトを符号付きにする。
 int64_t getDataFromSerial(const uint8_t* data, std::size_t length, bool unsigned_value) {
     if (data == nullptr || length == 0) {
-        return 0;
+        return 0;  // 空データは 0
     }
     int64_t value = 0;
     for (std::size_t i = 0; i < length; ++i) {
-        value <<= 8;
+        value <<= 8;  // 次のバイトを下位へつなぐ
         int byte = data[i];
         if (i == 0 && !unsigned_value && byte >= 0x80) {
-            byte -= 0x100;
+            byte -= 0x100;  // 先頭バイトの最上位ビットを符号として扱う
         }
         value += byte;
     }
@@ -1249,51 +1165,54 @@ int64_t getDataFromSerial(const uint8_t* data, std::size_t length, bool unsigned
 
 // ヘッダ、版数、識別子、データ長を格納する。
 void setHeaderCode(SendData& send_data, uint8_t identifier, uint8_t length) {
-    send_data.head[0] = 0x00;
-    send_data.head[1] = 0xFF;
-    send_data.head[2] = 0xFF;
-    send_data.head[3] = 0xFF;
+    send_data.head[0] = 0x00;  // ヘッダ 1 バイト目
+    send_data.head[1] = 0xFF;  // ヘッダ 2 バイト目
+    send_data.head[2] = 0xFF;  // ヘッダ 3 バイト目
+    send_data.head[3] = 0xFF;  // ヘッダ 4 バイト目
     send_data.version = kCmdVersion;
     send_data.identifier = identifier;
     if (kCmdVersion0x12) {
-        send_data.len = length;
+        send_data.len = length;  // 版数 0x12 は実バイト数
     } else {
-        send_data.len = static_cast<uint8_t>((length << 1) & 0xFF);
+        send_data.len = static_cast<uint8_t>((length << 1) & 0xFF);  // 旧版は長さを 2 倍して格納
     }
 }
 
 // 0xFF の直後に 0x00 を足し、チェックサムを書いて送信バイト数を返す。
 int calcCheckCode(SendData& send_data) {
-    const int length = kCmdVersion0x12 ? send_data.len : (send_data.len >> 1);
+    const int length = kCmdVersion0x12 ? send_data.len : (send_data.len >> 1);  // スタッフィング前の長さ
 
+    // データ中の 0xFF を 0xFF 00 に置き換え、ヘッダと区別する
     std::vector<uint8_t> stuffed;
     stuffed.reserve(static_cast<std::size_t>(length) * 2);
     for (int i = 0; i < length; ++i) {
         const uint8_t value = send_data.data[i];
         stuffed.push_back(value);
         if (value == 0xFF) {
-            stuffed.push_back(0x00);
+            stuffed.push_back(0x00);  // 0xFF の直後に 0x00 を足す
         }
     }
-    const int num = static_cast<int>(stuffed.size());
+    const int num = static_cast<int>(stuffed.size());  // スタッフィング後の長さ
 
-    int checksum_count = 0;
-    int checksum_index = 0;
+    int checksum_count = 0;  // チェックサム対象のバイト数
+    int checksum_index = 0;  // チェックサムを書く位置
     if (kCmdVersion0x12) {
         send_data.len = static_cast<uint8_t>(num & 0xFF);
-        checksum_count = num + 3;
-        checksum_index = num + 7;
+        checksum_count = num + 3;  // 版数・識別子・長さ・データ
+        checksum_index = num + 7;  // ヘッダ4 + 版数 + 識別子 + 長さ + データ
     } else {
         send_data.len = static_cast<uint8_t>((num << 1) & 0xFF);
         checksum_count = num + 4;
         checksum_index = num + 8;
     }
 
+    // スタッフィング後のデータを data に戻す
     const int copy_len = std::min(num, static_cast<int>(kCmdDataSize));
     for (int i = 0; i < copy_len; ++i) {
         send_data.data[i] = stuffed[static_cast<std::size_t>(i)];
     }
 
+    // 版数からデータ末尾までの合計の下位 1 バイトをチェックサムにする
     auto* raw = reinterpret_cast<uint8_t*>(&send_data);
     const int version_offset = static_cast<int>(offsetof(SendData, version));
     uint8_t total = 0;
@@ -1301,9 +1220,10 @@ int calcCheckCode(SendData& send_data) {
         total = static_cast<uint8_t>(total + raw[version_offset + i]);
     }
     raw[checksum_index] = total;
-    return num + 8;
+    return num + 8;  // ヘッダ4 + 版数 + 識別子 + 長さ + データ + チェックサム
 }
 
+// SendData の先頭から packet_len バイトを取り出す
 std::vector<uint8_t> packetBytes(const SendData& send_data, int packet_len) {
     const auto* raw = reinterpret_cast<const uint8_t*>(&send_data);
     return std::vector<uint8_t>(raw, raw + packet_len);
@@ -1311,42 +1231,44 @@ std::vector<uint8_t> packetBytes(const SendData& send_data, int packet_len) {
 
 // 受信バッファから1パケット取り出す。足りなければ false。揃った分は buf から消す。
 bool takePacket(std::vector<uint8_t>& buf, Packet& packet) {
-    const uint8_t header[4] = {0x00, 0xFF, 0xFF, 0xFF};
+    const uint8_t header[4] = {0x00, 0xFF, 0xFF, 0xFF};  // パケット開始の目印
 
     while (true) {
+        // ヘッダを探す。見つからなければ末尾 3 バイトだけ残して捨てる
         auto it = std::search(buf.begin(), buf.end(), std::begin(header), std::end(header));
         if (it == buf.end()) {
             if (buf.size() > 3) {
-                buf.erase(buf.begin(), buf.end() - 3);
+                buf.erase(buf.begin(), buf.end() - 3);  // 途中のヘッダ候補を残す
             }
             return false;
         }
         if (it != buf.begin()) {
-            buf.erase(buf.begin(), it);
+            buf.erase(buf.begin(), it);  // ヘッダより前のゴミを捨てる
         }
         if (buf.size() < 7) {
-            return false;
+            return false;  // ヘッダ・版数・識別子・長さが揃っていない
         }
 
-        int num = 0;
-        int packet_size = 0;
-        int checksum_count = 0;
-        int checksum_index = 0;
+        int num = 0;              // データ長
+        int packet_size = 0;      // パケット全体のバイト数
+        int checksum_count = 0;   // チェックサム対象のバイト数
+        int checksum_index = 0;   // チェックサムの位置
         if (kCmdVersion0x12) {
             num = buf[6];
             packet_size = num + 8;
             checksum_count = num + 3;
             checksum_index = num + 7;
         } else {
-            num = buf[6] >> 1;
+            num = buf[6] >> 1;  // 旧版は長さが 2 倍で入っている
             packet_size = num + 9;
             checksum_count = num + 4;
             checksum_index = num + 8;
         }
         if (static_cast<int>(buf.size()) < packet_size) {
-            return false;
+            return false;  // まだ1パケット分そろっていない
         }
 
+        // 版数からデータ末尾までの合計と、受信したチェックサムを比べる
         uint8_t total = 0;
         for (int i = 0; i < checksum_count; ++i) {
             total = static_cast<uint8_t>(total + buf[4 + i]);
@@ -1355,17 +1277,18 @@ bool takePacket(std::vector<uint8_t>& buf, Packet& packet) {
             const std::size_t shown = std::min(buf.size(), static_cast<std::size_t>(16));
             std::cerr << "[CSUM] チェックサム不一致 "
                       << toHex(buf.data(), shown) << std::endl;
-            buf.erase(buf.begin());
+            buf.erase(buf.begin());  // 先頭1バイトを捨てて次のヘッダを探す
             continue;
         }
 
+        // 0xFF 00 を 0xFF に戻してデータ部を取り出す
         std::vector<uint8_t> payload;
         payload.reserve(static_cast<std::size_t>(num));
         int i = 0;
         while (i < num) {
             payload.push_back(buf[7 + i]);
             if (buf[7 + i] == 0xFF && i + 1 < num && buf[7 + i + 1] == 0x00) {
-                i += 2;
+                i += 2;  // スタッフィングの 0x00 を読み飛ばす
             } else {
                 i += 1;
             }
@@ -1373,11 +1296,12 @@ bool takePacket(std::vector<uint8_t>& buf, Packet& packet) {
 
         packet.identifier = buf[5];
         packet.payload = std::move(payload);
-        buf.erase(buf.begin(), buf.begin() + packet_size);
+        buf.erase(buf.begin(), buf.begin() + packet_size);  // 取り出した分をバッファから消す
         return true;
     }
 }
 
+// バイト列を空白区切りの 16 進文字列にする
 std::string toHex(const uint8_t* data, std::size_t length) {
     std::ostringstream oss;
     char tmp[4];
@@ -1393,6 +1317,7 @@ std::string toHex(const uint8_t* data, std::size_t length) {
 
 namespace {
 
+// 受信値を scale で割って実数にする
 double scaled(const uint8_t* data, std::size_t length, double scale, bool unsigned_value = true) {
     return static_cast<double>(getDataFromSerial(data, length, unsigned_value)) / scale;
 }
@@ -1427,237 +1352,237 @@ std::string formatCmd28(const Cmd28& cmd) {
 
 // [0xA0] パラメータ変更(1)の初期値を入れる
 void fillCmdA0(CmdA0& cmd, const ParamA0& data) {
-    std::memset(&cmd, 0, sizeof(cmd));
-    cmd.WorkSyu = static_cast<uint8_t>(data.work_syu);
-    cmd.CompSyu = static_cast<uint8_t>(data.pressure_kind);
-    cmd.Flow = 1;
-    cmd.Slant = 1;
-    cmd.SpeedCtrl = 0;
-    cmd.DepthSupple = 0;
-    cmd.DepthSub = 0;
-    cmd.AltitudeLevSyu = 0;
-    cmd.Circle = 0;
-    cmd.IndexSyu = 0;
-    cmd.PrRpm = 1;
-    storeUint(cmd.DepthGoal, 10);
-    storeUint(cmd.FlowGoal, 1000);
-    cmd.EverySet = 0;
-    cmd.EmptyDig = 1;
-    cmd.Wing = 1;
-    cmd.PrickSyu = 0;
-    cmd.KugiriSyuM = 0;
-    cmd.FlowEmptyAdd = static_cast<uint8_t>(data.kara_flow);
-    cmd.RpmEmptyAdd = static_cast<uint8_t>(data.kara_rote);
-    cmd.DepthSencer = 0;
-    cmd.DirectDetect = 0;
-    cmd.TorqueSencer = static_cast<uint8_t>(data.torque_sencer);
-    cmd.Warning[0] = 8;
-    cmd.Warning[1] = 2;
-    cmd.Warning[2] = 3;
-    cmd.Warning[3] = 4;
-    cmd.RpmSyu = 0;
-    cmd.MesStartZero = 0;
-    cmd.OgaChaku = 0;
-    cmd.RevCtrl = 0;
-    cmd.FlowCtrl = 0;
-    cmd.FullAuto = 0;
-    cmd.TorqueOverStop = 0;
-    cmd.CompOverStop = 0;
-    cmd.FlowInput = 0;
-    cmd.DepthValueF = 0;
-    cmd.FlowCheck = 0;
-    cmd.rpmInSelect = 0;
-    cmd.rpmhoukou = 0;
-    cmd.compsencerKind = static_cast<uint8_t>(data.pressure_sencer);
-    cmd.pgachakuKind = 0;
-    cmd.supDEpthSencer = 0;
-    cmd.kajyuSencer = 0;
-    cmd.kamaki = 0;
-    cmd.winchSencer = 0;
-    cmd.winchMode = 0;
-    cmd.flow2 = 0;
-    cmd.DAselect[0] = 1;
-    cmd.DAselect[1] = 2;
-    cmd.DAselect[2] = 3;
-    cmd.DAselect[3] = 4;
-    cmd.DAselect[4] = 0;
-    cmd.DAselect[5] = 0;
-    storeUint(cmd.Filler, 0);
-    cmd.readHight = 0;
-    cmd.stepCtrl = 0;
-    cmd.fAutoDrive = 0;
-    cmd.depthcontrol = 0;
-    cmd.body_float = 0;
-    cmd.AugerChuckPressure = 0;
-    cmd.fUPS = 0;
-    cmd.settingTorque = 0;
-    cmd.presPowerSel1 = 0;
-    cmd.presPowerSel2 = 0;
-    cmd.thermometer = 0;
-    cmd.totalFlowSpeed = 0;
-    cmd.N_WirelessDpeht = 0;
-    cmd.BoomOga = 0;
-    cmd.RoteConV = 0;
-    cmd.mjs = 0;
-    cmd.fDepthMedian = 0;
-    cmd.DepthMedianValue = 0;
+    std::memset(&cmd, 0, sizeof(cmd));  // 未設定項目は 0
+    cmd.WorkSyu = static_cast<uint8_t>(data.work_syu);           // 作業種
+    cmd.CompSyu = static_cast<uint8_t>(data.pressure_kind);      // 圧入力種別
+    cmd.Flow = 1;                                               // 流量あり
+    cmd.Slant = 1;                                              // 傾斜計あり
+    cmd.SpeedCtrl = 0;                                          // 定速制御なし
+    cmd.DepthSupple = 0;                                        // 補深度なし
+    cmd.DepthSub = 0;                                           // 副深度なし
+    cmd.AltitudeLevSyu = 0;                                     // 高さレベルなし
+    cmd.Circle = 0;                                             // 旋回なし
+    cmd.IndexSyu = 0;                                           // 指標値種類 指標１
+    cmd.PrRpm = 1;                                              // PR回転数
+    storeUint(cmd.DepthGoal, 10);                               // 目標深度
+    storeUint(cmd.FlowGoal, 1000);                              // 目標流量
+    cmd.EverySet = 0;                                           // ｍ毎設定なし
+    cmd.EmptyDig = 1;                                           // 空堀あり
+    cmd.Wing = 1;                                               // 羽切りあり
+    cmd.PrickSyu = 0;                                           // 貫入値種類 貫入値１
+    cmd.KugiriSyuM = 0;                                         // ｍ毎区切り 地上
+    cmd.FlowEmptyAdd = static_cast<uint8_t>(data.kara_flow);    // 空堀区間流量
+    cmd.RpmEmptyAdd = static_cast<uint8_t>(data.kara_rote);     // 空堀区間の回転
+    cmd.DepthSencer = 0;                                        // 主深度センサー エンコーダー
+    cmd.DirectDetect = 0;                                       // 回転方向検出なし
+    cmd.TorqueSencer = static_cast<uint8_t>(data.torque_sencer); // トルクセンサー
+    cmd.Warning[0] = 8;                                         // 警報出力選択１
+    cmd.Warning[1] = 2;                                         // 警報出力選択２
+    cmd.Warning[2] = 3;                                         // 警報出力選択３
+    cmd.Warning[3] = 4;                                         // 警報出力選択４
+    cmd.RpmSyu = 0;                                             // 回転種類なし
+    cmd.MesStartZero = 0;                                       // 計測開始時０クリアなし
+    cmd.OgaChaku = 0;                                           // オーガチャック開 有り
+    cmd.RevCtrl = 0;                                            // 定回転制御なし
+    cmd.FlowCtrl = 0;                                           // 定流量制御なし
+    cmd.FullAuto = 0;                                           // フルオート ノーマル
+    cmd.TorqueOverStop = 0;                                     // トルク圧超過で停止しない
+    cmd.CompOverStop = 0;                                       // 圧入力超過で停止しない
+    cmd.FlowInput = 0;                                          // 流量入力 ダイレクト
+    cmd.DepthValueF = 0;                                        // 深度の値 通常
+    cmd.FlowCheck = 0;                                          // 流量確認なし
+    cmd.rpmInSelect = 0;                                        // 回転方向入力選択
+    cmd.rpmhoukou = 0;                                          // 回転方向
+    cmd.compsencerKind = static_cast<uint8_t>(data.pressure_sencer);  // 圧入力センサー種類
+    cmd.pgachakuKind = 0;                                       // オーガチャック開の入力種類
+    cmd.supDEpthSencer = 0;                                     // 補深度センサー エンコーダ
+    cmd.kajyuSencer = 0;                                        // 荷重センサーなし
+    cmd.kamaki = 0;                                             // 過巻 ON
+    cmd.winchSencer = 0;                                        // ウィンチセンサーなし
+    cmd.winchMode = 0;                                          // ウィンチモード 正
+    cmd.flow2 = 0;                                              // 流量２なし
+    cmd.DAselect[0] = 1;                                        // D/A１選択
+    cmd.DAselect[1] = 2;                                        // D/A２選択
+    cmd.DAselect[2] = 3;                                        // D/A３選択
+    cmd.DAselect[3] = 4;                                        // D/A４選択
+    cmd.DAselect[4] = 0;                                        // D/A５選択なし
+    cmd.DAselect[5] = 0;                                        // D/A６選択なし
+    storeUint(cmd.Filler, 0);                                   // 予備
+    cmd.readHight = 0;                                          // リーダー高さなし
+    cmd.stepCtrl = 0;                                           // ステップ制御なし
+    cmd.fAutoDrive = 0;                                         // 自動運転なし
+    cmd.depthcontrol = 0;                                       // 深度制御なし
+    cmd.body_float = 0;                                         // 車体浮き検出なし
+    cmd.AugerChuckPressure = 0;                                 // オーガチャック圧なし
+    cmd.fUPS = 0;                                               // UPSなし
+    cmd.settingTorque = 0;                                      // 設定トルク
+    cmd.presPowerSel1 = 0;                                      // 圧力１選択なし
+    cmd.presPowerSel2 = 0;                                      // 圧力２選択なし
+    cmd.thermometer = 0;                                        // 温度計なし
+    cmd.totalFlowSpeed = 0;                                     // 流速平均なし
+    cmd.N_WirelessDpeht = 0;                                    // N無線 主深度なし
+    cmd.BoomOga = 0;                                            // ブーム油圧なし
+    cmd.RoteConV = 0;                                           // 回転制御電圧なし
+    cmd.mjs = 0;                                                // mjs工法なし
+    cmd.fDepthMedian = 0;                                       // 深度中央値化なし
+    cmd.DepthMedianValue = 0;                                   // 深度中央値個数
 }
 
 // [0xA1] パラメータ変更(2)の初期値を入れる。係数は 1/100 や 1/1000 に換算する
 void fillCmdA1(CmdA1& cmd, const ParamA1& data) {
-    std::memset(&cmd, 0, sizeof(cmd));
-    storeUint(cmd.DepthParan, 1000);
-    storeUint(cmd.SupDepthParam, 5000);
-    storeUint(cmd.DupDepthParan, 5000);
-    storeUint(cmd.RevParam, static_cast<int64_t>(data.rotation_coefficient * 100));
-    storeUint(cmd.TorqueParam, static_cast<int64_t>(data.torque_coefficient * 1000));
-    storeUint(cmd.TorqueMask, static_cast<int64_t>(data.torque_mask * 1000));
-    cmd.TorqueStep = static_cast<uint8_t>(data.torque_effective_speed);
-    storeUint(cmd.TorqueADparam, static_cast<int64_t>(data.torque_ad_coefficient * 100000));
-    storeUint(cmd.TorqueOffset, data.torque_ad_offset);
-    storeUint(cmd.Gear[0], static_cast<int64_t>(data.torque_1_speed * 100));
-    storeUint(cmd.Gear[1], static_cast<int64_t>(data.torque_2_speed * 100));
-    storeUint(cmd.Gear[2], static_cast<int64_t>(data.torque_3_speed * 100));
-    storeUint(cmd.Gear[3], static_cast<int64_t>(data.torque_4_speed * 100));
-    storeUint(cmd.Gear[4], static_cast<int64_t>(data.torque_5_speed * 100));
-    storeUint(cmd.CompInParam, static_cast<int64_t>(data.press_coefficient * 1000));
-    storeUint(cmd.CompInMask, static_cast<int64_t>(data.press_mask * 1000));
-    storeUint(cmd.CompInADparam, static_cast<int64_t>(data.presse_ad_coefficient * 100000));
-    storeUint(cmd.CompInADoffset, data.press_ad_offset);
-    storeUint(cmd.FlowParam, static_cast<int64_t>(data.flow_coefficient));
-    storeUint(cmd.FlowADoffset, 0);
-    storeUint(cmd.FlowMask, static_cast<int64_t>(data.flow_mask));
-    storeUint(cmd.CircleParam, 1000);
-    cmd.fCompInUp = 0;
+    std::memset(&cmd, 0, sizeof(cmd));  // 未設定項目は 0
+    storeUint(cmd.DepthParan, 1000);     // 主深度係数
+    storeUint(cmd.SupDepthParam, 5000);  // 補深度係数
+    storeUint(cmd.DupDepthParan, 5000);  // 副深度係数
+    storeUint(cmd.RevParam, static_cast<int64_t>(data.rotation_coefficient * 100));          // 回転係数 1/100
+    storeUint(cmd.TorqueParam, static_cast<int64_t>(data.torque_coefficient * 1000));        // トルク係数 1/1000
+    storeUint(cmd.TorqueMask, static_cast<int64_t>(data.torque_mask * 1000));                // トルクマスク 1/1000
+    cmd.TorqueStep = static_cast<uint8_t>(data.torque_effective_speed);                     // トルク段数
+    storeUint(cmd.TorqueADparam, static_cast<int64_t>(data.torque_ad_coefficient * 100000)); // トルクA/D値係数 1/100000
+    storeUint(cmd.TorqueOffset, data.torque_ad_offset);                                     // トルクA/Dオフセット
+    storeUint(cmd.Gear[0], static_cast<int64_t>(data.torque_1_speed * 100));                // 1段の速係数 1/100
+    storeUint(cmd.Gear[1], static_cast<int64_t>(data.torque_2_speed * 100));                // 2段の速係数 1/100
+    storeUint(cmd.Gear[2], static_cast<int64_t>(data.torque_3_speed * 100));                // 3段の速係数 1/100
+    storeUint(cmd.Gear[3], static_cast<int64_t>(data.torque_4_speed * 100));                // 4段の速係数 1/100
+    storeUint(cmd.Gear[4], static_cast<int64_t>(data.torque_5_speed * 100));                // 5段の速係数 1/100
+    storeUint(cmd.CompInParam, static_cast<int64_t>(data.press_coefficient * 1000));         // 圧入力係数 1/1000
+    storeUint(cmd.CompInMask, static_cast<int64_t>(data.press_mask * 1000));                 // 圧入力マスク 1/1000
+    storeUint(cmd.CompInADparam, static_cast<int64_t>(data.presse_ad_coefficient * 100000)); // 圧入力A/D値係数 1/100000
+    storeUint(cmd.CompInADoffset, data.press_ad_offset);                                    // 圧入力A/Dオフセット
+    storeUint(cmd.FlowParam, static_cast<int64_t>(data.flow_coefficient));                   // 流速係数
+    storeUint(cmd.FlowADoffset, 0);                                                         // 流速ADオフセット
+    storeUint(cmd.FlowMask, static_cast<int64_t>(data.flow_mask));                           // 流速マスク
+    storeUint(cmd.CircleParam, 1000);                                                       // 旋回係数
+    cmd.fCompInUp = 0;                                                                      // 上昇時圧入力をOFFしない
     for (int i = 0; i < 5; ++i) {
-        storeUint(cmd.TorqueWarning[i], 100);
+        storeUint(cmd.TorqueWarning[i], 100);  // トルク警報値1-5
     }
-    cmd.HigthAve = 5;
-    storeUint(cmd.TorqueUpLimit, static_cast<int64_t>(data.max_torque));
-    storeUint(cmd.CompInUpLimit, 100);
-    storeUint(cmd.wirelessID, 0);
-    storeUint(cmd.TorqueParam2, 100);
-    storeUint(cmd.TorqueMask2, 0);
-    storeUint(cmd.TorqueADparam2, 1);
-    storeUint(cmd.TorqueOffset2, 0);
-    storeUint(cmd.CompInParam2, 100);
-    storeUint(cmd.CompInMask2, 0);
-    storeUint(cmd.CompInADparam2, 1);
-    storeUint(cmd.CompInADoffset2, 0);
-    storeUint(cmd.chkOpen, 10);
-    storeUint(cmd.chkOpenADparam, 1);
-    storeUint(cmd.chkOpenOffset, 0);
-    storeUint(cmd.trqOffset1, 0);
-    storeUint(cmd.trqOffset2, 0);
-    storeUint(cmd.presOffset1, 0);
-    storeUint(cmd.presOffset2, 0);
-    storeUint(cmd.kajyuParam, 0);
-    storeUint(cmd.kajyuMask, 0);
-    storeUint(cmd.kajyuADparam, 0);
-    storeUint(cmd.kajyuADoffset, 0);
-    storeUint(cmd.flowLimit, 0);
-    storeUint(cmd.Gear02[0], static_cast<int64_t>(data.torque_6_speed * 100));
-    storeUint(cmd.Gear02[1], static_cast<int64_t>(data.torque_7_speed * 100));
-    storeUint(cmd.Gear02[2], static_cast<int64_t>(data.torque_8_speed * 100));
-    storeUint(cmd.ultrasoundSyatai, 0);
+    cmd.HigthAve = 5;                                                          // 高さレベル平均回数
+    storeUint(cmd.TorqueUpLimit, static_cast<int64_t>(data.max_torque));       // トルク上限値
+    storeUint(cmd.CompInUpLimit, 100);                                         // 圧入力上限値
+    storeUint(cmd.wirelessID, 0);                                              // 無線ID
+    storeUint(cmd.TorqueParam2, 100);                                          // トルク係数2
+    storeUint(cmd.TorqueMask2, 0);                                             // トルクマスク2
+    storeUint(cmd.TorqueADparam2, 1);                                          // トルクA/D値係数2
+    storeUint(cmd.TorqueOffset2, 0);                                           // トルクA/Dオフセット2
+    storeUint(cmd.CompInParam2, 100);                                          // 圧入力係数2
+    storeUint(cmd.CompInMask2, 0);                                             // 圧入力マスク2
+    storeUint(cmd.CompInADparam2, 1);                                          // 圧入力A/D値係数2
+    storeUint(cmd.CompInADoffset2, 0);                                         // 圧入力A/Dオフセット2
+    storeUint(cmd.chkOpen, 10);                                                // チャック開の設定値
+    storeUint(cmd.chkOpenADparam, 1);                                          // チャック開のA/D係数
+    storeUint(cmd.chkOpenOffset, 0);                                           // チャック開のA/Dオフセット
+    storeUint(cmd.trqOffset1, 0);                                              // トルクオフセット1
+    storeUint(cmd.trqOffset2, 0);                                              // トルクオフセット2
+    storeUint(cmd.presOffset1, 0);                                             // 圧入力オフセット1
+    storeUint(cmd.presOffset2, 0);                                             // 圧入力オフセット2
+    storeUint(cmd.kajyuParam, 0);                                              // 荷重係数
+    storeUint(cmd.kajyuMask, 0);                                               // 荷重マスク
+    storeUint(cmd.kajyuADparam, 0);                                            // 荷重A/D係数
+    storeUint(cmd.kajyuADoffset, 0);                                           // 荷重A/Dオフセット
+    storeUint(cmd.flowLimit, 0);                                               // 流量上限以上ゼロ
+    storeUint(cmd.Gear02[0], static_cast<int64_t>(data.torque_6_speed * 100)); // 6段の速係数 1/100
+    storeUint(cmd.Gear02[1], static_cast<int64_t>(data.torque_7_speed * 100)); // 7段の速係数 1/100
+    storeUint(cmd.Gear02[2], static_cast<int64_t>(data.torque_8_speed * 100)); // 8段の速係数 1/100
+    storeUint(cmd.ultrasoundSyatai, 0);                                        // 車体浮き係数
 }
 
 // [0xAB] 建柱車用設定の初期値を入れる。長さは 1/1000、角度は 1/100
 void fillCmdAB(CmdAB& cmd, const ParamAB& data) {
-    std::memset(&cmd, 0, sizeof(cmd));
-    storeUint(cmd.kihonBoomLen, static_cast<int64_t>(data.basic_boom_len * 1000));
-    storeUint(cmd.hojyoJibuLen, static_cast<int64_t>(data.auxiliary_jib_len * 1000));
-    storeUint(cmd.boomLenParam, 100000);
-    storeUint(cmd.boomLenOffset, 0);
-    storeUint(cmd.boomKakuParam, 0);
-    storeUint(cmd.bommKakuOffset, 0);
-    storeUint(cmd.suichokuParam, 0);
-    storeUint(cmd.suichokuOffset, 0);
-    cmd.fUkiUp = 0;
-    storeUint(cmd.UkiUpX, 2030);
-    storeUint(cmd.UkiUpY, 1895);
-    cmd.fTawami = 0;
-    storeUint(cmd.tawami, 200);
-    storeUint(cmd.MaxDepthSpeed, static_cast<int64_t>(data.max_depth_speed * 1000));
-    storeUint(cmd.MaxRoteSpeed, static_cast<int64_t>(data.max_rpm_speed * 1000));
-    storeUint(cmd.boomLenTeihi, 48);
-    storeUint(cmd.boomKakuTeihi, 48);
-    storeUint(cmd.daisyaKakuParam, 1);
-    cmd.tawamiHoseiNum = 8;
-    storeUint(cmd.tawamiHosei[0], 29);
-    storeUint(cmd.tawamiHosei[1], 32);
-    storeUint(cmd.tawamiHosei[2], 35);
-    storeUint(cmd.tawamiHosei[3], 53);
-    storeUint(cmd.tawamiHosei[4], 61);
-    storeUint(cmd.tawamiHosei[5], 69);
-    storeUint(cmd.tawamiHosei[6], 77);
-    storeUint(cmd.tawamiHosei[7], 250);
-    storeUint(cmd.tawamiHosei[8], 343);
-    cmd.boomMode = 3;
+    std::memset(&cmd, 0, sizeof(cmd));  // 未設定項目は 0
+    storeUint(cmd.kihonBoomLen, static_cast<int64_t>(data.basic_boom_len * 1000));     // 基本ブーム長 1/1000(m)
+    storeUint(cmd.hojyoJibuLen, static_cast<int64_t>(data.auxiliary_jib_len * 1000));  // 補助ジブ長 1/1000(m)
+    storeUint(cmd.boomLenParam, 100000);   // ブーム長係数 1/100000
+    storeUint(cmd.boomLenOffset, 0);       // ブーム長オフセット
+    storeUint(cmd.boomKakuParam, 0);       // ブーム角係数
+    storeUint(cmd.bommKakuOffset, 0);      // ブーム角オフセット
+    storeUint(cmd.suichokuParam, 0);       // 垂直計係数
+    storeUint(cmd.suichokuOffset, 0);      // 垂直計オフセット
+    cmd.fUkiUp = 0;                        // 浮き上がり補正なし
+    storeUint(cmd.UkiUpX, 2030);           // 浮き上がり補正X 1(mm)
+    storeUint(cmd.UkiUpY, 1895);           // 浮き上がり補正Y 1(mm)
+    cmd.fTawami = 0;                       // たわみ補正なし
+    storeUint(cmd.tawami, 200);            // たわみ補正
+    storeUint(cmd.MaxDepthSpeed, static_cast<int64_t>(data.max_depth_speed * 1000));  // 最大掘削速度 1/1000(m/分)
+    storeUint(cmd.MaxRoteSpeed, static_cast<int64_t>(data.max_rpm_speed * 1000));     // 最大回転速度 1/1000(rpm)
+    storeUint(cmd.boomLenTeihi, 48);       // ブーム長抵抗比 1/1000
+    storeUint(cmd.boomKakuTeihi, 48);      // ブーム角抵抗比 1/1000
+    storeUint(cmd.daisyaKakuParam, 1);     // 台車角係数
+    cmd.tawamiHoseiNum = 8;                // たわみ補正設定数
+    storeUint(cmd.tawamiHosei[0], 29);     // たわみ補正０
+    storeUint(cmd.tawamiHosei[1], 32);     // たわみ補正１
+    storeUint(cmd.tawamiHosei[2], 35);     // たわみ補正２
+    storeUint(cmd.tawamiHosei[3], 53);     // たわみ補正３
+    storeUint(cmd.tawamiHosei[4], 61);     // たわみ補正４
+    storeUint(cmd.tawamiHosei[5], 69);     // たわみ補正５
+    storeUint(cmd.tawamiHosei[6], 77);     // たわみ補正６
+    storeUint(cmd.tawamiHosei[7], 250);    // たわみ補正７
+    storeUint(cmd.tawamiHosei[8], 343);    // たわみ補正８
+    cmd.boomMode = 3;                      // ブーム長設定モード
     for (int i = 0; i < 4; ++i) {
-        storeUint(cmd.boomLen[i], -9999);
+        storeUint(cmd.boomLen[i], -9999);  // ブーム長０,２,４,６ 未設定
     }
-    storeUint(cmd.boomLenMaxLen, 8);
-    storeUint(cmd.boomLenMax, -9999);
+    storeUint(cmd.boomLenMaxLen, 8);       // ブーム長max長さ
+    storeUint(cmd.boomLenMax, -9999);      // ブーム長max 未設定
     for (int i = 0; i < 5; ++i) {
-        storeUint(cmd.boomKaku[i], -9999);
+        storeUint(cmd.boomKaku[i], -9999); // ブーム角０,２０,４０,６０,８０ 未設定
     }
-    storeUint(cmd.suichokuStartLen, 12);
-    storeUint(cmd.suichokuStartKaku, 60);
-    storeUint(cmd.suichokuEndLen, 7600);
-    storeUint(cmd.suichokuEndKaku, 0);
-    storeUint(cmd.suichokuHosei, 0);
-    storeUint(cmd.cylinderX, static_cast<int64_t>(data.cirin_x * 1000));
-    storeUint(cmd.cylinderY, static_cast<int64_t>(data.cirin_y * 1000));
-    storeUint(cmd.cylinderKaku[0], static_cast<int64_t>(data.cirin_00 * 100));
-    storeUint(cmd.cylinderKaku[1], static_cast<int64_t>(data.cirin_20 * 100));
-    storeUint(cmd.cylinderKaku[2], static_cast<int64_t>(data.cirin_40 * 100));
-    storeUint(cmd.cylinderKaku[3], static_cast<int64_t>(data.cirin_60 * 100));
-    storeUint(cmd.cylinderKaku[4], static_cast<int64_t>(data.cirin_80 * 100));
-    storeUint(cmd.boomWait, static_cast<int64_t>(data.boom_weight * 1000));
-    storeUint(cmd.ogaWait, static_cast<int64_t>(data.oga_weight * 1000));
-    storeUint(cmd.cylinderInPai, static_cast<int64_t>(data.cirin_Inner * 1000));
-    storeUint(cmd.cylinderOutPai, static_cast<int64_t>(data.cirin_outer * 1000));
-    storeUint(cmd.slantFRwarning, 500);
-    cmd.boomSettingMode = 3;
-    storeUint(cmd.boomLenAwaseLen, static_cast<int64_t>(data.boom_len_matching * 1000));
-    storeUint(cmd.boomLenAwaseAD, static_cast<int64_t>(data.boom_len_ad_matching));
-    storeUint(cmd.boomKakuAwaseKaku, static_cast<int64_t>(data.boom_angle_matching * 1000));
-    storeUint(cmd.boomKakuAwaseAD, static_cast<int64_t>(data.boom_angle_ad_matching));
+    storeUint(cmd.suichokuStartLen, 12);   // 垂直補正開始ブーム長
+    storeUint(cmd.suichokuStartKaku, 60);  // 垂直補正開始ブーム角
+    storeUint(cmd.suichokuEndLen, 7600);   // 垂直補正終了ブーム長
+    storeUint(cmd.suichokuEndKaku, 0);     // 垂直補正終了ブーム角
+    storeUint(cmd.suichokuHosei, 0);       // 垂直補正値
+    storeUint(cmd.cylinderX, static_cast<int64_t>(data.cirin_x * 1000));               // シリンダーX支点 1/1000(m)
+    storeUint(cmd.cylinderY, static_cast<int64_t>(data.cirin_y * 1000));               // シリンダーY支点 1/1000(m)
+    storeUint(cmd.cylinderKaku[0], static_cast<int64_t>(data.cirin_00 * 100));         // シリンダー角 0度 1/100
+    storeUint(cmd.cylinderKaku[1], static_cast<int64_t>(data.cirin_20 * 100));         // シリンダー角 20度 1/100
+    storeUint(cmd.cylinderKaku[2], static_cast<int64_t>(data.cirin_40 * 100));         // シリンダー角 40度 1/100
+    storeUint(cmd.cylinderKaku[3], static_cast<int64_t>(data.cirin_60 * 100));         // シリンダー角 60度 1/100
+    storeUint(cmd.cylinderKaku[4], static_cast<int64_t>(data.cirin_80 * 100));         // シリンダー角 80度 1/100
+    storeUint(cmd.boomWait, static_cast<int64_t>(data.boom_weight * 1000));            // ブーム自重 1/1000(kg)
+    storeUint(cmd.ogaWait, static_cast<int64_t>(data.oga_weight * 1000));              // オーガ自重 1/1000(kg)
+    storeUint(cmd.cylinderInPai, static_cast<int64_t>(data.cirin_Inner * 1000));       // シリンダー内径 1/1000(mm)
+    storeUint(cmd.cylinderOutPai, static_cast<int64_t>(data.cirin_outer * 1000));      // シリンダー軸径 1/1000(mm)
+    storeUint(cmd.slantFRwarning, 500);                                                // 前後傾斜計警報
+    cmd.boomSettingMode = 3;                                                           // ブーム角設定モード
+    storeUint(cmd.boomLenAwaseLen, static_cast<int64_t>(data.boom_len_matching * 1000));     // ブーム長合わせ（長）1/1000(m)
+    storeUint(cmd.boomLenAwaseAD, static_cast<int64_t>(data.boom_len_ad_matching));          // ブーム長合わせ（A/D）
+    storeUint(cmd.boomKakuAwaseKaku, static_cast<int64_t>(data.boom_angle_matching * 1000)); // ブーム角合わせ（角）1/1000(度)
+    storeUint(cmd.boomKakuAwaseAD, static_cast<int64_t>(data.boom_angle_ad_matching));       // ブーム角合わせ（A/D）
 }
 
 // [0x50] Sin-Q用ブーム長テーブル。未設定のADは -9999
 void fillCmd50(Cmd50& cmd, const ParamBoomTable& data) {
-    std::memset(&cmd, 0, sizeof(cmd));
-    cmd.fContinue = 0;
+    std::memset(&cmd, 0, sizeof(cmd));  // 未設定項目は 0
+    cmd.fContinue = 0;                  // 初めのパケット
     for (int i = 0; i < 20; ++i) {
         if (i < static_cast<int>(data.boom_len.size())) {
-            storeUint(cmd.dat[i].length, static_cast<int64_t>(data.boom_len[static_cast<std::size_t>(i)] * 1000));
+            storeUint(cmd.dat[i].length, static_cast<int64_t>(data.boom_len[static_cast<std::size_t>(i)] * 1000));  // のび長さ 1/1000
         } else {
-            storeUint(cmd.dat[i].length, 0);
+            storeUint(cmd.dat[i].length, 0);  // テーブル外は 0
         }
         if (i < static_cast<int>(data.boom_len_ad.size())) {
-            storeUint(cmd.dat[i].ad, static_cast<int64_t>(data.boom_len_ad[static_cast<std::size_t>(i)]));
+            storeUint(cmd.dat[i].ad, static_cast<int64_t>(data.boom_len_ad[static_cast<std::size_t>(i)]));  // AD値
         } else {
-            storeUint(cmd.dat[i].ad, -9999);
+            storeUint(cmd.dat[i].ad, -9999);  // 未設定の AD
         }
     }
 }
 
 // [0x51] Sin-Q用ブーム角テーブル。未設定のADは -9999
 void fillCmd51(Cmd51& cmd, const ParamBoomTable& data) {
-    std::memset(&cmd, 0, sizeof(cmd));
-    cmd.fContinue = 0;
+    std::memset(&cmd, 0, sizeof(cmd));  // 未設定項目は 0
+    cmd.fContinue = 0;                  // 初めのパケット
     for (int i = 0; i < 20; ++i) {
         if (i < static_cast<int>(data.boom_angle.size())) {
-            storeUint(cmd.dat[i].angle, static_cast<int64_t>(data.boom_angle[static_cast<std::size_t>(i)] * 1000));
+            storeUint(cmd.dat[i].angle, static_cast<int64_t>(data.boom_angle[static_cast<std::size_t>(i)] * 1000));  // 角度 1/1000(度)
         } else {
-            storeUint(cmd.dat[i].angle, 0);
+            storeUint(cmd.dat[i].angle, 0);  // テーブル外は 0
         }
         if (i < static_cast<int>(data.boom_angle_ad.size())) {
-            storeUint(cmd.dat[i].ad, static_cast<int64_t>(data.boom_angle_ad[static_cast<std::size_t>(i)]));
+            storeUint(cmd.dat[i].ad, static_cast<int64_t>(data.boom_angle_ad[static_cast<std::size_t>(i)]));  // AD値
         } else {
-            storeUint(cmd.dat[i].ad, -9999);
+            storeUint(cmd.dat[i].ad, -9999);  // 未設定の AD
         }
     }
 }
@@ -1665,16 +1590,16 @@ void fillCmd51(Cmd51& cmd, const ParamBoomTable& data) {
 // [0xA7] 定回転数設定。目標回転は m毎回転 × 改良長 / 100
 void fillCmdA7(CmdRevSettingDef& cmd, int depth_target_mm, int space_dig_mm, int mrev,
                int kairyo_len_mm, int wing_cut_up, int wing_cut_down) {
-    std::memset(&cmd, 0, sizeof(cmd));
-    storeUint(cmd.DepthTarget, depth_target_mm);
-    storeUint(cmd.SpaceDig, space_dig_mm);
-    cmd.fControl = 0;
-    storeUint(cmd.RevSetUnderM, mrev);
-    storeUint(cmd.RevSetOverM, mrev);
-    storeUint(cmd.RevTarget, static_cast<int>(mrev * kairyo_len_mm / 100.0));
-    cmd.WingCutUp = static_cast<uint8_t>(wing_cut_up);
-    cmd.WingCutDown = static_cast<uint8_t>(wing_cut_down);
-    cmd.fAutoStop = 0;
-    storeUint(cmd.fAutoStopIncrease, 0);
-    storeUint(cmd.fAutoStopLowering, 0);
+    std::memset(&cmd, 0, sizeof(cmd));  // 未設定項目は 0
+    storeUint(cmd.DepthTarget, depth_target_mm);  // 目標深度
+    storeUint(cmd.SpaceDig, space_dig_mm);        // 空堀長
+    cmd.fControl = 0;                             // 制御なし
+    storeUint(cmd.RevSetUnderM, mrev);            // 設定回転（下）
+    storeUint(cmd.RevSetOverM, mrev);             // 設定回転（上）
+    storeUint(cmd.RevTarget, static_cast<int>(mrev * kairyo_len_mm / 100.0));  // 目標回転
+    cmd.WingCutUp = static_cast<uint8_t>(wing_cut_up);      // 羽切り上昇
+    cmd.WingCutDown = static_cast<uint8_t>(wing_cut_down);  // 羽切り下降
+    cmd.fAutoStop = 0;                            // 自動停止なし
+    storeUint(cmd.fAutoStopIncrease, 0);          // 自動停止（上昇）
+    storeUint(cmd.fAutoStopLowering, 0);          // 自動停止（下降）
 }
