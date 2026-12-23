@@ -14,11 +14,14 @@
 #include <cstdint>
 #include <cstdio>
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -26,6 +29,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -532,6 +536,21 @@ struct ParamBoomTable {
     std::vector<double> boom_angle_ad;  // ブーム角 AD
 };
 
+// 表示部から受け取る画面情報。応答では目標流量と最大トルクも返す
+struct MeasScreen {
+    std::string folder;          // フォルダ名
+    std::string file;            // ファイル名
+    int n_value = 0;             // N値番号
+    int seco_pattern = 0;        // 施工パターン番号
+    int measure_state = 0;       // 計測状態 0:終了 1:開始 2:一時停止。JSON 名は measurestart_measure_state
+    int print = 0;               // 印刷 0:OFF 1:ON
+    int method = 0;              // 工法 0:鋼管 1:柱状
+    float target_depth = 0.0f;   // 目標深度
+    int target_flow = 0;         // 目標流量。応答だけに載せる
+    float max_torque = 0.0f;     // 最大トルク。応答だけに載せる
+};
+MeasScreen g_meas_screen;
+
 // 値を上位バイトから格納する。負数は2の補数になる
 void storeUint(uint8_t* buf, std::size_t size, int64_t value);
 
@@ -580,9 +599,25 @@ namespace {
 constexpr const char* kDefaultDevice = "/dev/ttyUSB0";  // 既定のシリアルデバイス
 constexpr int kDefaultBaud = 9600;                     // CBR_9600
 constexpr int kPollTimeoutMs = 100;                    // poll の待ち時間 (ms)
+constexpr int kTcpPort = 5000;                         // 表示部からの TCP 待受ポート
+constexpr const char* kDeviceIni = "device.ini";  // 画面情報の保存ファイル
 
 std::mutex g_console_mutex;          // 受信スレッドとメインスレッドの表示を排他する
 std::atomic<bool> g_running{true};   // false になると受信ループと入力ループを止める
+std::mutex g_meas_mutex;             // 最新の 0x20 を TCP 応答と排他する
+std::mutex g_screen_mutex;           // 画面情報を TCP の複数接続と排他する
+Cmd20 g_latest_cmd{};                // 直近の計測データ。未受信は 0
+double g_max_depth = 0.0;            // 掘削深度の最大値 (m)
+
+// 0x20 を保持し、掘削深度の最大値を更新する
+void storeLatestCmd20(const Cmd20& cmd) {
+    const double depth = static_cast<double>(getDataFromSerial(cmd.kusakushindo, 3, false)) / 1000.0;
+    std::lock_guard<std::mutex> lock(g_meas_mutex);
+    g_latest_cmd = cmd;
+    if (depth > g_max_depth) {
+        g_max_depth = depth;
+    }
+}
 
 // 標準出力へ1行出す。受信スレッドからも呼ぶので排他する
 void printLine(const std::string& text) {
@@ -1019,6 +1054,7 @@ private:
             Cmd20 cmd{};
             const std::size_t n = std::min(packet.payload.size(), sizeof(Cmd20));
             std::memcpy(&cmd, packet.payload.data(), n);
+            storeLatestCmd20(cmd);
             printLine(formatCmd20(cmd));
             return;
         }
@@ -1055,6 +1091,557 @@ void receiveLoop(SerialPort& serial, SerialComm& comm) {
     }
 }
 
+// 上位バイトを付けて数値にする。流速・回転速度など
+int64_t withHighByte(uint8_t high, const uint8_t* low, std::size_t low_len, bool unsigned_value) {
+    uint8_t bytes[8] = {};
+    bytes[0] = high;
+    for (std::size_t i = 0; i < low_len && i + 1 < sizeof(bytes); ++i) {
+        bytes[i + 1] = low[i];
+    }
+    return getDataFromSerial(bytes, low_len + 1, unsigned_value);
+}
+
+std::string jsonNumber(double value, int digits) {
+    char tmp[64];
+    std::snprintf(tmp, sizeof(tmp), "%.*f", digits, value);
+    return tmp;
+}
+
+std::string jsonInt(int64_t value) {
+    return std::to_string(value);
+}
+
+// 仕様の req_meas_data。data の中身を仕様表の順で出す
+std::string formatSetMeasData(const Cmd20& cmd, double max_depth) {
+    const double kusakuspeed = static_cast<double>(getDataFromSerial(cmd.kusakuspeed, 3)) / 1000.0;
+    const double kusakushindo = static_cast<double>(getDataFromSerial(cmd.kusakushindo, 3, false)) / 1000.0;
+    const double kaitenspeed =
+        static_cast<double>(withHighByte(cmd.kaitenspeedHigh, cmd.kaitenspeed, 2, true)) / 100.0;
+    const double sekisankaiten = static_cast<double>(getDataFromSerial(cmd.sekisankaiten, 3)) / 100.0;
+    const double toruku = static_cast<double>(getDataFromSerial(cmd.toruku, 3)) / 1000.0;
+    const double atsuinput = static_cast<double>(getDataFromSerial(cmd.atsuinput, 3)) / 1000.0;
+    const int64_t ryuspeed = withHighByte(cmd.ryuspeedHigh, cmd.ryuspeed, 2, true);
+    const int64_t sekisanryu = withHighByte(cmd.sekisanryuHigh, cmd.sekisanryu, 2, true);
+    const double keisyakeizengo = static_cast<double>(getDataFromSerial(cmd.keisyakeizengo, 2, false)) / 10.0;
+    const double keisyakeisayu = static_cast<double>(getDataFromSerial(cmd.keisyakeisayu, 2, false)) / 10.0;
+    const double kannyuchi = static_cast<double>(getDataFromSerial(cmd.kannyuchi, 3)) / 1000.0;
+    const double shihyochi = static_cast<double>(getDataFromSerial(cmd.shihyochi, 3)) / 1000.0;
+    const double ichi_x = static_cast<double>(getDataFromSerial(cmd.ichiX, 3)) / 1000.0;
+    const double ichi_y = static_cast<double>(getDataFromSerial(cmd.ichiY, 3)) / 1000.0;
+    const double takasalevel = static_cast<double>(getDataFromSerial(cmd.takasalevel, 3)) / 1000.0;
+    const double senkai = static_cast<double>(getDataFromSerial(cmd.senkai, 2)) / 10.0;
+    const double mgotosekisankaiten = static_cast<double>(getDataFromSerial(cmd.mgotosekisankaiten, 3)) / 100.0;
+    const double suichoku = static_cast<double>(getDataFromSerial(cmd.suichoku, 2, false)) / 1000.0;
+    const double depth_real = static_cast<double>(getDataFromSerial(cmd.depthReal, 3, false)) / 1000.0;
+    const double toruku2 = static_cast<double>(getDataFromSerial(cmd.torque2, 3)) / 1000.0;
+    const double compin2 = static_cast<double>(getDataFromSerial(cmd.compin2, 3)) / 1000.0;
+    const double kajyu = static_cast<double>(getDataFromSerial(cmd.kajyu, 4, false)) / 1000.0;
+    const double boom_kaku = static_cast<double>(getDataFromSerial(cmd.boomKaku, 2, false)) / 100.0;
+    const double reader_height = static_cast<double>(getDataFromSerial(cmd.readerHeight, 3, false)) / 1000.0;
+    const double press_depth = static_cast<double>(getDataFromSerial(cmd.pressDepth, 3, false)) / 1000.0;
+    const double torque_setting = static_cast<double>(getDataFromSerial(cmd.torqueSetting, 2)) / 1000.0;
+    const double boom_len = static_cast<double>(getDataFromSerial(cmd.BoomLen, 3)) / 1000.0;
+    const double boom_kaku1 = static_cast<double>(getDataFromSerial(cmd.BoomKaku1, 2)) / 100.0;
+    const double thermometer = static_cast<double>(getDataFromSerial(cmd.thermometer, 2, false)) / 10.0;
+    const double pres1 = static_cast<double>(getDataFromSerial(cmd.presPower1, 3, false)) / 1000.0;
+    const double pres2 = static_cast<double>(getDataFromSerial(cmd.presPower2, 3, false)) / 1000.0;
+    const double boom_oga = static_cast<double>(getDataFromSerial(cmd.BoomOga, 3)) / 1000.0;
+
+    std::ostringstream oss;
+    oss << "{\"type\":\"req_meas_data\",\"data\":{"
+        << "\"sensa\":" << jsonInt(cmd.sensa) << ","
+        << "\"kusakuspeed\":" << jsonNumber(kusakuspeed, 3) << ","
+        << "\"kusakushindo\":" << jsonNumber(kusakushindo, 3) << ","
+        << "\"kaitenspeed\":" << jsonNumber(kaitenspeed, 2) << ","
+        << "\"sekisankaiten\":" << jsonNumber(sekisankaiten, 2) << ","
+        << "\"toruku\":" << jsonNumber(toruku, 3) << ","
+        << "\"atsuinput\":" << jsonNumber(atsuinput, 3) << ","
+        << "\"ryuspeed\":" << jsonInt(ryuspeed) << ","
+        << "\"sekisanryu\":" << jsonInt(sekisanryu) << ","
+        << "\"keisyakeizengo\":" << jsonNumber(keisyakeizengo, 1) << ","
+        << "\"keisyakeisayu\":" << jsonNumber(keisyakeisayu, 1) << ","
+        << "\"torukudansu\":" << jsonInt(cmd.torukudansu) << ","
+        << "\"ogachaku\":" << jsonInt(cmd.ogachaku) << ","
+        << "\"syoukokakou\":" << jsonInt(cmd.syoukokakou) << ","
+        << "\"kannyuchi\":" << jsonNumber(kannyuchi, 3) << ","
+        << "\"shihyochi\":" << jsonNumber(shihyochi, 3) << ","
+        << "\"ichiX\":" << jsonNumber(ichi_x, 3) << ","
+        << "\"ichiY\":" << jsonNumber(ichi_y, 3) << ","
+        << "\"takasalevel\":" << jsonNumber(takasalevel, 3) << ","
+        << "\"senkai\":" << jsonNumber(senkai, 1) << ","
+        << "\"mgotosekisankaiten\":" << jsonNumber(mgotosekisankaiten, 2) << ","
+        << "\"mgotosekisanryu\":" << jsonInt(getDataFromSerial(cmd.mgotosekisanryu, 2)) << ","
+        << "\"fExt\":" << jsonInt(cmd.fExt) << ","
+        << "\"message\":" << jsonInt(cmd.message) << ","
+        << "\"takasalevelken\":" << jsonInt(cmd.takasalevelken) << ","
+        << "\"suichoku\":" << jsonNumber(suichoku, 3) << ","
+        << "\"printer\":" << jsonInt(cmd.printer) << ","
+        << "\"fFlowDetect\":" << jsonInt(cmd.fFlowDetect) << ","
+        << "\"depthReal\":" << jsonNumber(depth_real, 3) << ","
+        << "\"ogaDirection\":" << jsonInt(cmd.ogaDirection) << ","
+        << "\"toruku2\":" << jsonNumber(toruku2, 3) << ","
+        << "\"compin2\":" << jsonNumber(compin2, 3) << ","
+        << "\"kajyu\":" << jsonNumber(kajyu, 3) << ","
+        << "\"makiOver\":" << jsonInt(cmd.makiOver) << ","
+        << "\"winchUpDown\":" << jsonInt(cmd.winchUpDown) << ","
+        << "\"boomKaku\":" << jsonNumber(boom_kaku, 2) << ","
+        << "\"flowSpeed2\":" << jsonInt(getDataFromSerial(cmd.flowSpeed2, 3)) << ","
+        << "\"flowSum2\":" << jsonInt(getDataFromSerial(cmd.flowSum2, 3)) << ","
+        << "\"readerHeight\":" << jsonNumber(reader_height, 3) << ","
+        << "\"pressDepth\":" << jsonNumber(press_depth, 3) << ","
+        << "\"stepCtrl\":" << jsonInt(cmd.stepCtrl) << ","
+        << "\"fAutoDrive\":" << jsonInt(cmd.filler2) << ","
+        << "\"EmergencyStop\":" << jsonInt(cmd.EmergencyStop) << ","
+        << "\"cementAdd\":" << jsonInt(cmd.cementAdd) << ","
+        << "\"torqueSetting\":" << jsonNumber(torque_setting, 3) << ","
+        << "\"BoomLen\":" << jsonNumber(boom_len, 3) << ","
+        << "\"BoomKaku1\":" << jsonNumber(boom_kaku1, 2) << ","
+        << "\"thermometer\":" << jsonNumber(thermometer, 1) << ","
+        << "\"mainPulse\":" << jsonInt(getDataFromSerial(cmd.mainPulse, 4)) << ","
+        << "\"N_WireState\":" << jsonInt(getDataFromSerial(cmd.N_WireState, 2)) << ","
+        << "\"presPower1\":" << jsonNumber(pres1, 3) << ","
+        << "\"presPower2\":" << jsonNumber(pres2, 3) << ","
+        << "\"BoomOga\":" << jsonNumber(boom_oga, 3) << ","
+        << "\"bumdeg_n_1\":" << jsonNumber(static_cast<double>(getDataFromSerial(cmd.bumdeg_n[0], 2, false)) / 100.0, 2) << ","
+        << "\"bumdeg_n_2\":" << jsonNumber(static_cast<double>(getDataFromSerial(cmd.bumdeg_n[1], 2, false)) / 100.0, 2) << ","
+        << "\"bumdeg_n_3\":" << jsonNumber(static_cast<double>(getDataFromSerial(cmd.bumdeg_n[2], 2, false)) / 100.0, 2) << ","
+        << "\"bumdeg_n_4\":" << jsonNumber(static_cast<double>(getDataFromSerial(cmd.bumdeg_n[3], 2, false)) / 100.0, 2) << ","
+        << "\"mjs\":" << jsonInt(cmd.mjs) << ","
+        << "\"mjsStep\":" << jsonInt(getDataFromSerial(cmd.mjsStep, 2)) << ","
+        << "\"AutoRam\":" << jsonInt(cmd.AutoRam) << ","
+        << "\"IndexDepth\":" << jsonInt(cmd.IndexDepth) << ","
+        << "\"Blow\":" << jsonInt(cmd.Blow) << ","
+        << "\"RamPhase\":" << jsonInt(cmd.RamPhase) << ","
+        << "\"max_depth\":" << jsonNumber(max_depth, 3)
+        << "}}\n";
+    return oss.str();
+}
+
+std::string currentMeasJson() {
+    std::lock_guard<std::mutex> lock(g_meas_mutex);
+    return formatSetMeasData(g_latest_cmd, g_max_depth);
+}
+
+// JSON の文字列に入れるとき、引用符と円記号の前に円記号を足す
+std::string jsonEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+// 仕様の req_meas_screen。保持している画面情報を返す
+std::string formatReqMeasScreen(const MeasScreen& screen) {
+    std::ostringstream oss;
+    oss << "{\"type\":\"req_meas_screen\",\"data\":{"
+        << "\"folder\":\"" << jsonEscape(screen.folder) << "\","
+        << "\"file\":\"" << jsonEscape(screen.file) << "\","
+        << "\"n_value\":" << jsonInt(screen.n_value) << ","
+        << "\"seco_pattern\":" << jsonInt(screen.seco_pattern) << ","
+        << "\"measure_state\":" << jsonInt(screen.measure_state) << ","
+        << "\"print\":" << jsonInt(screen.print) << ","
+        << "\"method\":" << jsonInt(screen.method) << ","
+        << "\"target_depth\":" << jsonNumber(screen.target_depth, 3) << ","
+        << "\"target_flow\":" << jsonInt(screen.target_flow) << ","
+        << "\"max_torque\":" << jsonNumber(screen.max_torque, 3)
+        << "}}\n";
+    return oss.str();
+}
+
+std::string currentScreenJson() {
+    std::lock_guard<std::mutex> lock(g_screen_mutex);
+    return formatReqMeasScreen(g_meas_screen);
+}
+
+// "key" の次の値の位置を返す。無ければ false
+bool jsonValuePos(const std::string& json, const char* key, std::size_t& pos) {
+    const std::string pattern = std::string("\"") + key + "\"";
+    const std::size_t found = json.find(pattern);
+    if (found == std::string::npos) {
+        return false;
+    }
+    pos = json.find(':', found + pattern.size());
+    if (pos == std::string::npos) {
+        return false;
+    }
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) {
+        ++pos;
+    }
+    return pos < json.size();
+}
+
+// key の文字列を取り出す。無ければ変えない
+void jsonReadString(const std::string& json, const char* key, std::string& out) {
+    std::size_t pos = 0;
+    if (!jsonValuePos(json, key, pos) || json[pos] != '"') {
+        return;
+    }
+    ++pos;
+    std::string value;
+    while (pos < json.size() && json[pos] != '"') {
+        if (json[pos] == '\\' && pos + 1 < json.size()) {
+            ++pos;
+        }
+        value.push_back(json[pos]);
+        ++pos;
+    }
+    out = value;
+}
+
+// key の整数を取り出す。無ければ変えない
+void jsonReadInt(const std::string& json, const char* key, int& out) {
+    std::size_t pos = 0;
+    if (!jsonValuePos(json, key, pos)) {
+        return;
+    }
+    char* end = nullptr;
+    const long value = std::strtol(json.c_str() + pos, &end, 10);
+    if (end != json.c_str() + pos) {
+        out = static_cast<int>(value);
+    }
+}
+
+// key の小数を取り出す。無ければ変えない
+void jsonReadFloat(const std::string& json, const char* key, float& out) {
+    std::size_t pos = 0;
+    if (!jsonValuePos(json, key, pos)) {
+        return;
+    }
+    char* end = nullptr;
+    const float value = std::strtof(json.c_str() + pos, &end);
+    if (end != json.c_str() + pos) {
+        out = value;
+    }
+}
+
+// 前後の空白を除く
+std::string trimCopy(const std::string& text) {
+    std::size_t begin = 0;
+    while (begin < text.size() && (text[begin] == ' ' || text[begin] == '\t' || text[begin] == '\r')) {
+        ++begin;
+    }
+    std::size_t end = text.size();
+    while (end > begin && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r')) {
+        --end;
+    }
+    return text.substr(begin, end - begin);
+}
+
+// 画面情報を device.ini へ書く
+bool saveDeviceIni() {
+    MeasScreen screen;
+    {
+        std::lock_guard<std::mutex> lock(g_screen_mutex);
+        screen = g_meas_screen;
+    }
+    std::ofstream out(kDeviceIni, std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out << "[meas_screen]\n"
+        << "folder=" << screen.folder << "\n"
+        << "file=" << screen.file << "\n"
+        << "n_value=" << screen.n_value << "\n"
+        << "seco_pattern=" << screen.seco_pattern << "\n"
+        << "measure_state=" << screen.measure_state << "\n"
+        << "print=" << screen.print << "\n"
+        << "method=" << screen.method << "\n"
+        << "target_depth=" << screen.target_depth << "\n"
+        << "target_flow=" << screen.target_flow << "\n"
+        << "max_torque=" << screen.max_torque << "\n";
+    return static_cast<bool>(out);
+}
+
+// device.ini を読む。ファイルが無ければ false
+bool loadDeviceIni() {
+    std::ifstream in(kDeviceIni);
+    if (!in) {
+        return false;
+    }
+    MeasScreen screen;
+    {
+        std::lock_guard<std::mutex> lock(g_screen_mutex);
+        screen = g_meas_screen;  // 書いていない項目は今の値を残す
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        line = trimCopy(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';' || line[0] == '[') {
+            continue;
+        }
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        const std::string key = trimCopy(line.substr(0, eq));
+        const std::string value = trimCopy(line.substr(eq + 1));
+        if (key == "folder") {
+            screen.folder = value;
+        } else if (key == "file") {
+            screen.file = value;
+        } else if (key == "n_value") {
+            screen.n_value = std::atoi(value.c_str());
+        } else if (key == "seco_pattern") {
+            screen.seco_pattern = std::atoi(value.c_str());
+        } else if (key == "print") {
+            screen.print = std::atoi(value.c_str());
+        } else if (key == "method") {
+            screen.method = std::atoi(value.c_str());
+        } else if (key == "target_depth") {
+            screen.target_depth = static_cast<float>(std::atof(value.c_str()));
+        } else if (key == "target_flow") {
+            screen.target_flow = std::atoi(value.c_str());
+        } else if (key == "max_torque") {
+            screen.max_torque = static_cast<float>(std::atof(value.c_str()));
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_screen_mutex);
+    g_meas_screen = screen;
+    return true;
+}
+
+// send_meas_screen の data を画面情報へ入れる。無い項目は今の値のまま
+void storeMeasScreen(const std::string& json) {
+    {
+        std::lock_guard<std::mutex> lock(g_screen_mutex);
+        jsonReadString(json, "folder", g_meas_screen.folder);
+        jsonReadString(json, "file", g_meas_screen.file);
+        jsonReadInt(json, "n_value", g_meas_screen.n_value);
+        jsonReadInt(json, "seco_pattern", g_meas_screen.seco_pattern);
+        jsonReadInt(json, "measure_state", g_meas_screen.measure_state);
+        jsonReadInt(json, "print", g_meas_screen.print);
+        jsonReadInt(json, "method", g_meas_screen.method);
+        jsonReadFloat(json, "target_depth", g_meas_screen.target_depth);
+    }
+    if (!saveDeviceIni()) {
+        printError("画面情報を device.ini に書けません。");
+    }
+}
+
+// 先頭の { から } まで揃っていれば true。文字列の中の括弧は数えない
+bool jsonObjectComplete(const std::string& text) {
+    int depth = 0;
+    bool in_string = false;
+    bool escape = false;
+    bool started = false;
+    for (char c : text) {
+        if (in_string) {
+            if (escape) {
+                escape = false;
+                continue;
+            }
+            if (c == '\\') {
+                escape = true;
+                continue;
+            }
+            if (c == '"') {
+                in_string = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_string = true;
+            continue;
+        }
+        if (c == '{') {
+            started = true;
+            ++depth;
+        } else if (c == '}') {
+            --depth;
+            if (started && depth == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// ソケットへ最後まで書く
+bool sendAll(int fd, const std::string& text) {
+    std::size_t offset = 0;
+    while (offset < text.size()) {
+        const ssize_t n = ::send(fd, text.data() + offset, text.size() - offset, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        offset += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+// 受信バイトをログ用の文字列にする。文字ならそのまま、それ以外は 16 進
+std::string tcpLogText(const uint8_t* data, std::size_t length) {
+    std::string text;
+    text.reserve(length);
+    for (std::size_t i = 0; i < length; ++i) {
+        const unsigned char c = data[i];
+        if (c == '\r' || c == '\n') {
+            continue;
+        }
+        if (c < 0x20 || c >= 0x7f) {
+            return std::to_string(length) + " bytes " + toHex(data, length);
+        }
+        text.push_back(static_cast<char>(c));
+    }
+    return text;
+}
+
+// get_meas_data なら req_meas_data を返す。送れなければ false
+bool replyIfMeasRequest(int fd, const std::string& line) {
+    if (line.find("get_meas_data") == std::string::npos) {
+        return true;
+    }
+    if (!sendAll(fd, currentMeasJson())) {
+        return false;
+    }
+    // printLine("[TCP] 応答 req_meas_data");
+    return true;
+}
+
+// 画面情報の送信と取得を処理する。送れなければ false
+bool handleDisplayMessage(int fd, const std::string& line) {
+    if (line.find("send_meas_screen") != std::string::npos) {
+        storeMeasScreen(line);  // 表示部の設定を覚える。仕様上の返事は無い
+    }
+    if (line.find("get_meas_screen") != std::string::npos) {
+        if (!sendAll(fd, currentScreenJson())) {
+            return false;
+        }
+        // printLine("[TCP] 応答 req_meas_screen");
+    }
+    return replyIfMeasRequest(fd, line);
+}
+
+// 表示部の 1 接続。get_meas_data に req_meas_data を返す
+void serveDisplayClient(int fd) {
+    std::string pending;
+    uint8_t chunk[1024];
+    while (g_running.load()) {
+        pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        const int ready = ::poll(&pfd, 1, kPollTimeoutMs);
+        if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            printError("TCP 受信待ちに失敗しました: " + std::string(std::strerror(errno)));
+            break;
+        }
+        if (ready == 0) {
+            continue;
+        }
+        const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            printError("TCP 受信に失敗しました: " + std::string(std::strerror(errno)));
+            break;
+        }
+        if (n == 0) {
+            // printLine("[TCP] 受信データなしで切断");
+            break;
+        }
+        // 文字でもバイナリでも、届いたバイト数と中身を出す
+        // printLine("[TCP RX] " + std::to_string(n) + " bytes " +
+        //           tcpLogText(chunk, static_cast<std::size_t>(n)));
+        // printLine("[TCP HEX] " + toHex(chunk, static_cast<std::size_t>(n)));
+        pending.append(reinterpret_cast<const char*>(chunk), reinterpret_cast<const char*>(chunk) + n);
+        std::size_t pos = 0;
+        while ((pos = pending.find('\n')) != std::string::npos) {
+            std::string line = pending.substr(0, pos);
+            pending.erase(0, pos + 1);
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (!handleDisplayMessage(fd, line)) {
+                ::close(fd);
+                return;
+            }
+        }
+        // 改行なしでも、要求が揃っていれば処理する。設定送信は JSON が閉じるまで待つ
+        const bool screen_send_ready =
+            pending.find("send_meas_screen") != std::string::npos && jsonObjectComplete(pending);
+        const bool screen_get_ready = pending.find("get_meas_screen") != std::string::npos;
+        const bool meas_get_ready = pending.find("get_meas_data") != std::string::npos;
+        if (screen_send_ready || screen_get_ready || meas_get_ready) {
+            if (!handleDisplayMessage(fd, pending)) {
+                ::close(fd);
+                return;
+            }
+            pending.clear();
+        }
+        if (pending.size() > 8192) {
+            pending.clear();  // コマンドにならないデータを捨てる
+        }
+    }
+    ::close(fd);
+}
+
+// 表示部からの TCP 接続を待つ。ポート 5000
+void tcpHostLoop() {
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd < 0) {
+        printError("TCP ソケットを作れません: " + std::string(std::strerror(errno)));
+        return;
+    }
+    int yes = 1;
+    ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(kTcpPort);
+    if (::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        ::listen(listen_fd, 8) != 0) {
+        printError("TCP 待受に失敗しました: " + std::string(std::strerror(errno)));
+        ::close(listen_fd);
+        return;
+    }
+    // printLine("TCP 待受: 0.0.0.0:" + std::to_string(kTcpPort));
+
+    // 先に繋いだ接続がコマンドを送らなくても、次の接続を受け付ける
+    std::vector<std::thread> clients;
+    while (g_running.load()) {
+        pollfd pfd{};
+        pfd.fd = listen_fd;
+        pfd.events = POLLIN;
+        const int ready = ::poll(&pfd, 1, kPollTimeoutMs);
+        if (ready <= 0) {
+            continue;
+        }
+        sockaddr_in peer{};
+        socklen_t peer_len = sizeof(peer);
+        const int client = ::accept(listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        if (client < 0) {
+            continue;
+        }
+        // char ip[INET_ADDRSTRLEN] = {};
+        // inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
+        // printLine(std::string("[TCP] 接続 ") + ip + ":" + std::to_string(ntohs(peer.sin_port)));
+        clients.emplace_back(serveDisplayClient, client);
+    }
+    ::close(listen_fd);
+    for (auto& client : clients) {
+        if (client.joinable()) {
+            client.join();
+        }
+    }
+}
+
 // 起動引数と接続後コマンドの使い方を出す
 void printUsage(const char* exe) {
     std::cout << "使い方:\n"
@@ -1062,6 +1649,10 @@ void printUsage(const char* exe) {
               << "  " << exe << " --list                  シリアルデバイス一覧\n"
               << "  " << exe << " /dev/ttyUSB0 9600       デバイスとボーレートを指定して接続\n"
               << "\n"
+              << "表示部は TCP 5000 へ {\"type\":\"get_meas_data\"} を送る。\n"
+              << "応答は {\"type\":\"req_meas_data\",\"data\":{...}} 。\n"
+              << "設定の取得は {\"type\":\"get_meas_screen\"}、応答は req_meas_screen。\n"
+              << "設定の保存は {\"type\":\"send_meas_screen\",\"data\":{...}}。\n"
               << "終了は Ctrl+C\n";
 }
 
@@ -1118,16 +1709,38 @@ int main(int argc, char* argv[]) {
     // printLine("受信バイトは [RAW] と出ます。出ないときは配線、GND、デバイス名を確認してください。");
     printLine("終了は Ctrl+C");
 
-    // 受信は別スレッド。キー入力は待たない
+    // INI が無ければ、この初期値を device.ini に書く
+    g_meas_screen.folder = "test";
+    g_meas_screen.file = "001";
+    g_meas_screen.n_value = 1;
+    g_meas_screen.seco_pattern = 1;
+    g_meas_screen.measure_state = 0;
+    g_meas_screen.print = 1;
+    g_meas_screen.method = 0;
+    g_meas_screen.target_depth = 100.0;
+    g_meas_screen.target_flow = 100.0;
+    if (!loadDeviceIni()) {
+        if (!saveDeviceIni()) {
+            printError("画面情報を device.ini に書けません。");
+        }
+    }
+
+    // 受信と、表示部向け TCP は別スレッド
+    std::thread tcp_host(tcpHostLoop);
     std::thread receiver(receiveLoop, std::ref(serial), std::ref(comm));
     // 制御部へバージョン要求だけ送る。計測開始(0x70)は送らない
     comm.send0xC1();
     comm.send0xAE(1000);
-
     if (receiver.joinable()) {
         receiver.join();  // Ctrl+C か切断まで受信を続ける
     }
+    if (tcp_host.joinable()) {
+        tcp_host.join();
+    }
     serial.close();
+    if (!saveDeviceIni()) {
+        printError("画面情報を device.ini に書けません。");
+    }
     printLine("切断しました。");
     return 0;
 }
